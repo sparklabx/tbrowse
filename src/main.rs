@@ -32,11 +32,11 @@ impl Cdp {
         self.ws.send(Message::text(msg.to_string())).map_err(|e| e.to_string())?;
         loop {
             let Message::Text(t) = self.ws.read().map_err(|e| e.to_string())? else { continue };
-            let v: Value = serde_json::from_str(t.as_str()).map_err(|e| e.to_string())?;
+            let mut v: Value = serde_json::from_str(t.as_str()).map_err(|e| e.to_string())?;
             if v["id"].as_u64() == Some(self.id) {
                 return match v.get("error") {
                     Some(e) => Err(e.to_string()),
-                    None => Ok(v["result"].clone()),
+                    None => Ok(v["result"].take()),
                 };
             } // anything else is an event we don't use
         }
@@ -143,7 +143,8 @@ fn view() -> View {
         Ok(w) if w.width > 0 && w.height > 0 => {
             let (pw, ph) = (w.width as u32, w.height as u32 * page_rows as u32 / rows as u32);
             let dpr = if pw / cols as u32 >= 14 { 2 } else { 1 };
-            (pw / dpr, ph / dpr, dpr)
+            // text mode samples 8x8 points per cell (fit_cell): shooting it at 2x only paints pixels nobody reads
+            (pw / dpr, ph / dpr, if sharp { dpr } else { 1 })
         }
         // Unknown (Windows, VS Code): lay out as 8x16 cells; with an image protocol shoot 2x so it isn't upscaled blurry.
         _ if sharp => (cols as u32 * 8, page_rows as u32 * 16, 2),
@@ -216,6 +217,8 @@ struct Tab {
     cells: Vec<Out>, // text mode: what's on screen now, for diffing
     scroll_y: f64,   // text mode: page scrollY those cells show
     truecolor: bool,
+    dirty: Value,    // DIRTY_JS at the last draw
+    drawn: Instant,
 }
 
 impl Tab {
@@ -242,7 +245,14 @@ impl Tab {
         self.draw();
     }
 
+    /// Cheap check (~1-3 ms) whether the page may look different since the last draw (a screenshot is 50-900 ms).
+    fn changed(&mut self) -> bool {
+        self.cdp.eval(DIRTY_JS) != self.dirty
+    }
+
     fn draw(&mut self) {
+        self.dirty = self.cdp.eval(DIRTY_JS);
+        self.drawn = Instant::now();
         let Ok(r) = self.cdp.call("Page.captureScreenshot", json!({ "format": "png" })) else { return };
         let Some(png) = r["data"].as_str().and_then(|d| base64::engine::general_purpose::STANDARD.decode(d).ok()) else {
             return;
@@ -312,6 +322,19 @@ impl Tab {
         );
     }
 }
+
+/// Changes whenever the DOM (attributes too: class toggles repaint), scroll, viewport, loaded images or URL do.
+/// Input values, caret, CSS animations and canvas don't show here: input draws are forced, and idle redraws every 5 s.
+const DIRTY_JS: &str = r#"(() => {
+  const T = window.__tbrowseDirty || (window.__tbrowseDirty = { n: 0 });
+  if (!T.mo) {
+    T.mo = new MutationObserver(() => T.n++);
+    T.mo.observe(document, { subtree: true, childList: true, characterData: true, attributes: true });
+  }
+  let img = 0;
+  for (const i of document.images) if (i.complete) img++;
+  return [T.n, scrollX, scrollY, innerWidth, innerHeight, img, location.href].join();
+})()"#;
 
 /// Text mode: where every visible line of text sits on the cell grid.
 /// Measuring wraps each text node in a temporary inline element (a bare text node reports its parent's
@@ -388,6 +411,7 @@ const GRID_JS: &str = r#"(cols, rows, cw, ch) => {
     });
     tags.forEach((t, j) => t.replaceWith(nodes[j]));
     T.mo.takeRecords(); // our own wrapping is not a page change
+    if (window.__tbrowseDirty) window.__tbrowseDirty.mo.takeRecords();
   }
   const runs = [], bgs = [], texty = new Array(cols * rows).fill(0), sx = scrollX, sy = scrollY;
   for (const [x, y, w, h, t, color, bg, fixed] of T.lines) {
@@ -724,7 +748,7 @@ fn main() {
     let _ = (viuer::get_kitty_support(), viuer::is_iterm_supported(), viuer::is_sixel_supported());
     let _screen = Screen::enter().expect("cannot set up terminal");
 
-    let mut tab = Tab { cdp, v: view(), last: vec![], printed: (1, 1), cells: vec![], scroll_y: 0.0, truecolor: truecolor() };
+    let mut tab = Tab { cdp, v: view(), last: vec![], printed: (1, 1), cells: vec![], scroll_y: 0.0, truecolor: truecolor(), dirty: Value::Null, drawn: Instant::now() };
     tab.resize();
     match url.or_else(|| prompt(&tab.v, " url or search: ").map(|u| to_url(&u))) {
         Some(u) => tab.go(&u),
@@ -732,11 +756,16 @@ fn main() {
     }
 
     let mut next_draw = Instant::now() + Duration::from_secs(1);
+    let mut force = false; // input happened: typed text, focus and :active styles don't show in DIRTY_JS
     'main: loop {
         if !event::poll(Duration::from_millis(50)).unwrap_or(false) {
             // JS changes pages on its own (timers, fetch, clicks that navigate): keep repainting
             if Instant::now() >= next_draw {
-                tab.draw();
+                // shortcut: CSS animations / canvas / video only refresh every 5 s; screencast if that matters
+                if force || tab.changed() || tab.drawn.elapsed() >= Duration::from_secs(5) {
+                    tab.draw();
+                }
+                force = false;
                 next_draw = Instant::now() + Duration::from_secs(1);
             }
             continue;
@@ -762,6 +791,7 @@ fn main() {
                                 );
                             }
                             next_draw = soon;
+                            force = true;
                         }
                         MouseEventKind::ScrollDown => scroll = (scroll.0 + 3, x, y),
                         MouseEventKind::ScrollUp => scroll = (scroll.0 - 3, x, y),
@@ -809,6 +839,7 @@ fn main() {
                         _ => {}
                     }
                     next_draw = next_draw.min(soon);
+                    force = true;
                 }
                 _ => {}
             }
