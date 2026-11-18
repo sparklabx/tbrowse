@@ -121,8 +121,8 @@ impl State {
     async fn handle(&mut self, cmd: Cmd) {
         match cmd {
             Cmd::Open(url) => {
-                self.remember();
-                self.load(&url).await;
+                let prev = (self.page.url_string(), self.lines.clone());
+                if self.load(&url).await { self.remember(prev) }
                 self.render();
             }
             Cmd::Click(nid) => self.click(nid).await,
@@ -130,13 +130,11 @@ impl State {
                 let Some((url, cached)) = self.back.pop() else { return };
                 match cached {
                     Some(lines) => {
-                        // instant from cache; reload behind it and offer `r` if the page differs
+                        // instant from cache, then the fresh page: cached link ids point into the old DOM
                         self.lines = lines;
                         self.send_page();
                         self.load(&url).await;
-                        self.mark_seen();
-                        self.updated_sent = self.layout() != self.lines;
-                        if self.updated_sent { self.send(Event::Updated) }
+                        self.render();
                     }
                     None => {
                         self.load(&url).await;
@@ -154,7 +152,8 @@ impl State {
         }
     }
 
-    async fn load(&mut self, url: &str) {
+    /// False if the load failed or was cancelled.
+    async fn load(&mut self, url: &str) -> bool {
         self.send(Event::Loading(url.to_string()));
         self.batch_top = 0.0;
         let page = &mut self.page;
@@ -163,7 +162,8 @@ impl State {
             page.settle(SETTLE_MS).await;
             Ok::<_, obscura_browser::page::PageError>(())
         }).await;
-        if let Some(Err(e)) = r { self.send(Event::Error(format!("{url}: {e}"))) }
+        if let Some(Err(e)) = &r { self.send(Event::Error(format!("{url}: {e}"))) }
+        matches!(r, Some(Ok(())))
     }
 
     async fn click(&mut self, nid: NodeId) {
@@ -172,6 +172,7 @@ impl State {
             "(()=>{{const e=globalThis._wrap({});if(!e)return 0;e.scrollIntoView();e.click();return 1}})()",
             nid.index()
         ));
+        self.batch_top = f64::NAN; // scrollIntoView moved the window, so the next scroll must move it back
         let prev = (self.page.url_string(), self.lines.clone());
         let page = &mut self.page;
         let r = cancellable(&mut self.cmds, &mut self.queued, async {
@@ -180,21 +181,17 @@ impl State {
             navigated
         }).await;
         match r {
-            Some(Ok(true)) => {
-                self.back.push((prev.0, Some(prev.1)));
-                self.trim_cache();
-            }
+            Some(Ok(true)) => self.remember(prev),
             Some(Err(e)) => self.send(Event::Error(e.to_string())),
             _ => {}
         }
         self.render();
     }
 
-    /// Push the current page onto the back stack before leaving it.
-    fn remember(&mut self) {
-        let url = self.page.url_string();
+    /// Push the page we just left onto the back stack.
+    fn remember(&mut self, (url, lines): (String, Vec<Line>)) {
         if url.is_empty() || url == "about:blank" { return }
-        self.back.push((url, Some(std::mem::take(&mut self.lines))));
+        self.back.push((url, Some(lines)));
         self.trim_cache();
     }
 

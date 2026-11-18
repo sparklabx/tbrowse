@@ -103,3 +103,39 @@ fn cancel_abandons_a_hung_load() {
     wait(&e, |ev| matches!(ev, Event::Page { lines, .. } if lines.first().is_some_and(|l| l.text == "next")));
     assert!(t.elapsed() < Duration::from_secs(5), "took {:?}", t.elapsed());
 }
+
+#[test]
+fn lazy_content_loads_after_click_far_down_then_scroll_up() {
+    // the click's scrollIntoView moves Obscura's window to ~9 900 px; scrolling back to the top must move it back
+    let rows: String = (0..100).map(|i| format!("<p style='height:100px;margin:0'>row {i}</p>")).collect();
+    let url = page_file("click-lazy.html", &format!(r##"<p id=t>waiting</p>{rows}
+        <a href="#" onclick="new IntersectionObserver(es => es.forEach(x => x.isIntersecting && (x.target.textContent = 'loaded')))
+            .observe(document.getElementById('t')); return false">more</a>"##));
+    let e = Engine::spawn(80);
+    e.send(Cmd::Open(url));
+    let lines = page_lines(&e);
+    let link = lines.iter().find(|l| l.text == "more").and_then(|l| l.links[0]).expect("link cell");
+    e.send(Cmd::Click(link));
+    page_lines(&e);
+    e.send(Cmd::Scroll(0));
+    wait(&e, |ev| matches!(ev, Event::Updated));
+    e.send(Cmd::Redraw);
+    assert_eq!(page_text(&e)[0], "loaded");
+}
+
+#[test]
+fn failed_open_adds_no_back_entry() {
+    let a = page_file("fa.html", "<p>page a</p>");
+    let b = page_file("fb.html", "<p>page b</p>");
+    let refused = format!("http://{}/", std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap());
+    let e = Engine::spawn(80);
+    e.send(Cmd::Open(a));
+    page_text(&e);
+    e.send(Cmd::Open(b));
+    page_text(&e);
+    e.send(Cmd::Open(refused));
+    wait(&e, |ev| matches!(ev, Event::Error(_)));
+    page_text(&e); // the failed open still re-renders
+    e.send(Cmd::Back);
+    assert_eq!(page_text(&e), ["page a"]);
+}

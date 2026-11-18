@@ -77,7 +77,11 @@ Priority: speed over beauty.
   setter (so React-controlled inputs accept it), then fire `input` and
   `change`. One settle, one render.
 - **Back:** the laid-out lines of the last 10 pages are cached, so back is
-  instant. The engine reloads that page in the background.
+  instant. The engine reloads that page in the background, then shows the
+  fresh page (the cached links point into the old DOM).
+  Not done: keeping previous pages alive (one `Page` + V8 each, like Chrome's
+  back/forward cache). It would make Back exact, but tbrowse stays light on
+  memory.
 - **Downloads:** decided by the response (`Content-Disposition: attachment` or
   non-HTML/text), following redirects. They save to the current directory with
   a progress line. If the file exists, the prompt is "Overwrite? y/n". **n**

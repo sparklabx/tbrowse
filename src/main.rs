@@ -62,7 +62,7 @@ impl Ui {
                         match m.kind {
                             MouseEventKind::ScrollDown => self.scroll_by(3),
                             MouseEventKind::ScrollUp => self.scroll_by(-3),
-                            MouseEventKind::Down(MouseButton::Left) => {
+                            MouseEventKind::Down(MouseButton::Left) if (m.row as usize) < self.rows() => {
                                 let link = self.lines.get(self.top + m.row as usize).and_then(|l| l.links.get(m.column as usize)).copied().flatten();
                                 if let Some(nid) = link { self.focus = Some(nid); self.engine.send(Cmd::Click(nid)) }
                             }
