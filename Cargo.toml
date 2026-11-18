@@ -1,19 +1,16 @@
 [package]
 name = "tbrowse"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
-description = "Terminal browser: Obscura (Rust + V8) renders the page, the terminal shows the pixels"
+description = "Links-style terminal browser on embedded Obscura (Rust + V8)"
 
 [dependencies]
-tungstenite = "0.30"
-serde_json = "1"
-base64 = "0.22"
-image = { version = "0.25", default-features = false, features = ["png"] }
-# icy_sixel = pure-Rust sixel encoder, so no libsixel needed (Windows Terminal, foot, WezTerm...)
-viuer = { version = "0.11", features = ["icy_sixel"] }
+obscura-browser = { git = "https://github.com/h4ckf0r0day/obscura", rev = "0ecc41770da5c5300227dd83a15bfa1e5100d5d4", features = ["render"] }
+obscura-dom = { git = "https://github.com/h4ckf0r0day/obscura", rev = "0ecc41770da5c5300227dd83a15bfa1e5100d5d4" }
+obscura-js = { git = "https://github.com/h4ckf0r0day/obscura", rev = "0ecc41770da5c5300227dd83a15bfa1e5100d5d4" }
+tokio = { version = "1", features = ["rt", "time", "sync", "macros"] }
 crossterm = "0.29"
-unicode-width = "0.2"  # wide (CJK/emoji) glyphs take 2 cells in text mode
-ansi_colours = "1"     # 256-colour fallback when the terminal has no truecolor
+unicode-width = "0.2"  # wide (CJK/emoji) glyphs take 2 cells
 
 [profile.release]
 strip = true

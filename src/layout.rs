@@ -1,0 +1,279 @@
+//! DOM → terminal lines, directly in cells. CSS sizes, flex, grid and floats are ignored.
+use obscura_dom::{DomTree, NodeId};
+use obscura_js::runtime::AccessibilityStyle;
+use std::collections::HashMap;
+use unicode_width::UnicodeWidthChar;
+
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Line {
+    pub text: String,
+    pub bold: bool,
+    /// One entry per terminal cell: the link (or other clickable) under it.
+    pub links: Vec<Option<NodeId>>,
+}
+
+pub fn layout(dom: &DomTree, styles: &HashMap<NodeId, AccessibilityStyle>, width: usize) -> Vec<Line> {
+    let mut l = Layout::new(dom, styles, width);
+    l.walk(dom.document(), false);
+    l.flush();
+    l.lines
+}
+
+struct Layout<'a> {
+    dom: &'a DomTree,
+    styles: &'a HashMap<NodeId, AccessibilityStyle>,
+    width: usize,
+    lines: Vec<Line>,
+    cur: Line,
+    space: bool,
+    blank: bool,
+    heading: usize,
+    link: Option<NodeId>,
+    indent: usize,
+    /// list marker waiting for the item's first character
+    marker: Option<String>,
+    /// open lists: Some(next number) for <ol>, None for <ul>
+    lists: Vec<Option<usize>>,
+    pre: usize,
+    details_open: bool,
+}
+
+const BLOCK: &[&str] = &[
+    "address", "article", "aside", "blockquote", "details", "dialog", "dd", "div", "dl", "dt", "fieldset",
+    "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hgroup", "hr",
+    "li", "main", "nav", "ol", "p", "pre", "section", "summary", "table", "tr", "ul",
+];
+const SPACED: &[&str] = &["blockquote", "dl", "figure", "h1", "h2", "h3", "h4", "h5", "h6", "ol", "p", "pre", "table", "ul"];
+const SKIP: &[&str] = &["head", "script", "style", "template", "noscript", "svg", "iframe", "object"];
+
+impl<'a> Layout<'a> {
+    fn new(dom: &'a DomTree, styles: &'a HashMap<NodeId, AccessibilityStyle>, width: usize) -> Self {
+        Layout {
+            dom, styles, width: width.max(1), lines: vec![], cur: Line::default(), space: false, blank: false,
+            heading: 0, link: None, indent: 0, marker: None, lists: vec![], pre: 0, details_open: false,
+        }
+    }
+
+    fn tag(&self, id: NodeId) -> String {
+        self.dom.with_node(id, |n| n.as_element().map(|q| q.local.to_string())).flatten().unwrap_or_default()
+    }
+
+    fn shown(&self, id: NodeId) -> bool {
+        !self.styles.get(&id).is_some_and(|s| s.display_none)
+    }
+
+    fn walk(&mut self, id: NodeId, hidden: bool) {
+        let Some((tag, text, href, open)) = self.dom.with_node(id, |n| {
+            let has = |a| n.get_attribute(a).is_some();
+            (n.as_element().map(|q| q.local.to_string()), n.text_content_of_text_node().map(str::to_string), has("href"), has("open"))
+        }) else { return };
+        if let Some(t) = text {
+            if !hidden { self.text(&t) }
+            return;
+        }
+        let tag = tag.unwrap_or_default();
+        if SKIP.contains(&tag.as_str()) { return }
+        let style = self.styles.get(&id);
+        if style.is_some_and(|s| s.display_none) { return }
+        let hidden = style.and_then(|s| s.visibility_hidden).unwrap_or(hidden);
+
+        let block = BLOCK.contains(&tag.as_str());
+        // lists stay tight: no blank lines inside them
+        let spaced = SPACED.contains(&tag.as_str()) && self.lists.is_empty();
+        let heading = matches!(tag.as_str(), "h1" | "h2" | "h3" | "h4" | "h5" | "h6");
+        if block { self.flush() }
+        if spaced { self.blank = true }
+        if tag == "br" { self.flush_force(); return }
+        if tag == "table" {
+            self.table(id, hidden);
+            self.blank |= spaced;
+            return;
+        }
+        let saved_link = self.link;
+        if tag == "a" && href { self.link = Some(id) }
+        self.heading += heading as usize;
+        self.pre += (tag == "pre") as usize;
+        let list = matches!(tag.as_str(), "ul" | "ol");
+        if list { self.lists.push((tag == "ol").then_some(1)) }
+        let mut marker_width = 0;
+        if tag == "li" {
+            let m = match self.lists.last_mut() {
+                Some(Some(n)) => { *n += 1; format!("{}. ", *n - 1) }
+                _ => "• ".to_string(),
+            };
+            marker_width = m.chars().count();
+            self.indent += marker_width;
+            self.marker = Some(m);
+        }
+
+        let mut children = self.dom.children(id);
+        if tag == "details" {
+            self.details_open = open;
+            if !open { children.retain(|&c| self.tag(c) == "summary") }
+        }
+        if tag == "summary" {
+            self.link = Some(id);
+            self.push(if self.details_open { '▾' } else { '▸' });
+            self.space = true;
+        }
+
+        for c in children { self.walk(c, hidden) }
+
+        if tag == "li" {
+            self.indent -= marker_width;
+            self.marker = None;
+        }
+        if list { self.lists.pop(); }
+        self.pre -= (tag == "pre") as usize;
+        self.heading -= heading as usize;
+        self.link = saved_link;
+        if block { self.flush() }
+        if spaced { self.blank = true }
+    }
+
+    /// Column grid. shortcut: colspan/rowspan ignored, upgrade if real tables look broken.
+    fn table(&mut self, table: NodeId, hidden: bool) {
+        let mut rows = vec![];
+        for c in self.dom.children(table) {
+            match self.tag(c).as_str() {
+                "tr" => rows.push(c),
+                "thead" | "tbody" | "tfoot" if self.shown(c) => {
+                    rows.extend(self.dom.children(c).into_iter().filter(|&r| self.tag(r) == "tr"))
+                }
+                _ => {}
+            }
+        }
+        let rows: Vec<Vec<NodeId>> = rows.into_iter().filter(|&r| self.shown(r)).map(|r| {
+            self.dom.children(r).into_iter().filter(|&c| matches!(self.tag(c).as_str(), "td" | "th") && self.shown(c)).collect()
+        }).collect();
+        let (dom, styles, link) = (self.dom, self.styles, self.link);
+        let cell = |c: NodeId, width: usize| {
+            let mut l = Layout::new(dom, styles, width);
+            l.link = link;
+            l.walk(c, hidden);
+            l.flush();
+            l.lines
+        };
+        let ncols = rows.iter().map(Vec::len).max().unwrap_or(0);
+        let mut nat = vec![0; ncols];
+        for row in &rows {
+            for (j, &c) in row.iter().enumerate() {
+                nat[j] = nat[j].max(cell(c, 1 << 20).iter().map(|l| l.links.len()).max().unwrap_or(0));
+            }
+        }
+        // too wide: narrow columns keep their width, wide ones share what's left
+        let avail = self.width.saturating_sub(self.indent + ncols.saturating_sub(1)).max(ncols);
+        let mut w = nat.clone();
+        if nat.iter().sum::<usize>() > avail {
+            let mut order: Vec<usize> = (0..ncols).collect();
+            order.sort_by_key(|&j| nat[j]);
+            let mut left = avail;
+            for (k, &j) in order.iter().enumerate() {
+                w[j] = nat[j].min(left / (ncols - k)).max(1);
+                left = left.saturating_sub(w[j]);
+            }
+        }
+
+        self.flush();
+        for row in &rows {
+            let cells: Vec<Vec<Line>> = row.iter().enumerate().map(|(j, &c)| cell(c, w[j])).collect();
+            for k in 0..cells.iter().map(Vec::len).max().unwrap_or(0) {
+                let mut line = Line::default();
+                for _ in 0..self.indent { line.text.push(' '); line.links.push(None) }
+                for (j, c) in cells.iter().enumerate() {
+                    if j > 0 { line.text.push(' '); line.links.push(None) }
+                    let start = line.links.len();
+                    if let Some(l) = c.get(k) {
+                        line.text.push_str(&l.text);
+                        line.links.extend(&l.links);
+                        line.bold |= l.bold;
+                    }
+                    while line.links.len() < start + w[j] { line.text.push(' '); line.links.push(None) }
+                }
+                while line.text.ends_with(' ') { line.text.pop(); line.links.pop(); }
+                self.emit(line);
+            }
+        }
+    }
+
+    fn text(&mut self, s: &str) {
+        if self.pre > 0 {
+            for (i, part) in s.split('\n').enumerate() {
+                if i > 0 { self.flush_force() }
+                for c in part.chars() {
+                    if c != '\t' { self.push(c); continue }
+                    self.push(' ');
+                    while self.cur.links.len() % 8 != 0 { self.push(' ') }
+                }
+            }
+            return;
+        }
+        let mut words = s.split_whitespace().peekable();
+        if words.peek().is_none() {
+            self.space |= !s.is_empty();
+            return;
+        }
+        self.space |= s.starts_with(char::is_whitespace);
+        for w in words {
+            self.word(w);
+            self.space = true;
+        }
+        self.space = s.ends_with(char::is_whitespace);
+    }
+
+    fn word(&mut self, w: &str) {
+        let wlen: usize = w.chars().map(|c| c.width().unwrap_or(0)).sum();
+        if !self.cur.links.is_empty() && self.space {
+            if self.cur.links.len() + 1 + wlen > self.width {
+                self.flush()
+            } else {
+                // a space belongs to a link only between two of its words
+                let link = self.link;
+                if self.cur.links.last() != Some(&link) { self.link = None }
+                self.push(' ');
+                self.link = link;
+            }
+        }
+        for c in w.chars() {
+            if self.cur.links.len() + c.width().unwrap_or(0) > self.width { self.flush() }
+            self.push(c);
+        }
+        self.space = false;
+    }
+
+    fn push(&mut self, c: char) {
+        if self.cur.links.is_empty() {
+            self.blank_if_pending();
+            let marker = self.marker.take().unwrap_or_default();
+            for _ in 0..self.indent - marker.chars().count() { self.put(' ', None) }
+            for m in marker.chars() { self.put(m, None) }
+        }
+        self.cur.bold |= self.heading > 0;
+        self.put(c, self.link);
+    }
+
+    fn put(&mut self, c: char, link: Option<NodeId>) {
+        self.cur.text.push(c);
+        for _ in 0..c.width().unwrap_or(0) { self.cur.links.push(link) }
+    }
+
+    fn blank_if_pending(&mut self) {
+        if self.blank && self.lines.last().is_some_and(|l| !l.text.is_empty()) { self.lines.push(Line::default()) }
+        self.blank = false;
+    }
+
+    fn emit(&mut self, line: Line) {
+        self.blank_if_pending();
+        self.lines.push(line);
+    }
+
+    fn flush(&mut self) {
+        if !self.cur.links.is_empty() { self.flush_force() }
+        self.space = false;
+    }
+
+    fn flush_force(&mut self) {
+        self.lines.push(std::mem::take(&mut self.cur));
+        self.space = false;
+    }
+}

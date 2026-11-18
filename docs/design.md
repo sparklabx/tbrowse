@@ -67,8 +67,8 @@ Priority: speed over beauty.
   screen leaves that window, it jumps one batch to where they are
   (`scrollTo`). Positions for this check come from one `evaluate` per render,
   never one per scroll.
-- **JS toggle:** Ctrl+J toggles JS for the session and reloads the current page.
-  Not yet checked: whether Obscura can skip V8 per page.
+- **JS toggle:** dropped. Obscura (`0ecc417`) has no way to load a page without
+  running its scripts: every navigation starts the JS runtime.
 - **Navigation:** the mouse is always on (Shift+drag to select text), plus
   Tab/Shift+Tab to cycle links and fields, and Enter to activate. Each cell
   records the id of the link or field it belongs to, so a click is a lookup.
@@ -94,7 +94,7 @@ Priority: speed over beauty.
 ## Milestones
 
 1. **Read-only:** load, JS, hidden check, layout, scroll, click links, back,
-   Ctrl+J, `r` redraw, lazy batches. First real-site check: opening a GitHub
+   `r` redraw, lazy batches. First real-site check: opening a GitHub
    release's "Assets" section shows its download links.
 2. **Forms.**
 3. **Downloads.**
