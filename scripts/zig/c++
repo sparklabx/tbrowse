@@ -1,0 +1,4 @@
+#!/bin/sh
+# zig c++ as the C toolchain; drop rust-style triples (--target=x86_64-unknown-linux-gnu) zig cannot parse, zig defaults to native
+for a in "$@"; do shift; case "$a" in --target=*) ;; *) set -- "$@" "$a";; esac; done
+exec "${ZIG:-zig}" c++ "$@"

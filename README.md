@@ -15,7 +15,7 @@ Vì sao không tự viết engine: một engine JS/CSS là hàng triệu dòng c
 
 ## Chạy
 
-1. Cài Rust: https://rustup.rs
+1. Cài Rust: https://rustup.rs và một trình biên dịch C (`build-essential` trên Debian/Ubuntu, Xcode CLT trên macOS, MSVC trên Windows). Máy Linux không có gcc/clang có thể dùng zig thay thế: xem `.env.example` và `scripts/zig/` (không bắt buộc).
 2. Tải bản *render* của Obscura tại https://github.com/h4ckf0r0day/obscura/releases. Ví dụ với macOS Apple Silicon là `obscura-aarch64-macos.tar.gz`, Windows là `obscura-x86_64-windows.zip`. Giải nén rồi đặt `obscura` (kèm `obscura-worker`) vào PATH, hoặc cạnh file tbrowse, hoặc chỉ đường dẫn qua `OBSCURA=/đường/dẫn/obscura`.
 3. Chạy:
 
