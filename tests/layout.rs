@@ -44,6 +44,15 @@ fn link_cells_record_the_link() {
 }
 
 #[test]
+fn buttons_are_clickable() {
+    let dom = parse_html(r#"<p>x <button id=b>more</button></p>"#);
+    let line = &layout(&dom, &HashMap::new(), 80)[0];
+    let b = Some(by_id(&dom, "b"));
+    assert_eq!(line.text, "x more");
+    assert_eq!(line.links, [None, None, b, b, b, b]);
+}
+
+#[test]
 fn lists_get_markers_and_indent() {
     assert_eq!(
         text("<ul><li>apple pie</li><li><p>pear</p><ol><li>one</li><li>two</li></ol></li></ul>", 9),

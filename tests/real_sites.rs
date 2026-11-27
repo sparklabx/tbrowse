@@ -32,3 +32,24 @@ fn github_release_assets_open() {
     }
     assert!(has_download(&lines), "no download links after opening Assets");
 }
+
+#[test]
+#[ignore]
+fn github_release_show_all_assets() {
+    let e = Engine::spawn(100);
+    e.send(Cmd::Open("https://github.com/BurntSushi/ripgrep/releases".into()));
+    let lines = next_page(&e, Duration::from_secs(60)).expect("releases page");
+    let assets = |ls: &[Line]| ls.iter().filter(|l| l.text.contains("ripgrep-")).count();
+    let before = assets(&lines);
+    let show_all = lines.iter().find(|l| l.text.contains("Show all")).expect("a Show all button");
+    e.send(Cmd::Click(show_all.links.iter().flatten().next().copied().expect("button is clickable")));
+    let mut lines = next_page(&e, Duration::from_secs(60)).expect("after click");
+    let end = Instant::now() + Duration::from_secs(30);
+    while assets(&lines) <= before && Instant::now() < end {
+        e.send(Cmd::Redraw);
+        lines = next_page(&e, Duration::from_secs(10)).expect("redraw");
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    assert!(assets(&lines) > before, "still {before} assets after Show all");
+}
+

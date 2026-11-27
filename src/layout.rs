@@ -90,7 +90,7 @@ impl<'a> Layout<'a> {
             return;
         }
         let saved_link = self.link;
-        if tag == "a" && href { self.link = Some(id) }
+        if (tag == "a" && href) || tag == "button" { self.link = Some(id) }
         self.heading += heading as usize;
         self.pre += (tag == "pre") as usize;
         let list = matches!(tag.as_str(), "ul" | "ol");

@@ -76,6 +76,9 @@ async fn run(cmds: UnboundedReceiver<Cmd>, tx: mpsc::Sender<Event>, width: usize
     let mut ctx = BrowserContext::new("tbrowse".into());
     ctx.set_allow_file_access(true); // the user opens local files on purpose; pages still can't reach file://
     let mut page = Page::new("tbrowse".into(), Arc::new(ctx));
+    // shortcut: Obscura (0ecc417) keeps currentTarget as a plain field, so GitHub's delegated-events
+    // handlers (e.g. "Show all assets") break; remove when Obscura puts it on Event.prototype.
+    page.add_preload_script("(()=>{const m=new WeakMap();Object.defineProperty(Event.prototype,'currentTarget',{configurable:true,get(){return m.get(this)??null},set(v){m.set(this,v)}})})()");
     let batch_px = std::env::var("TBROWSE_BATCH_PX").ok().and_then(|v| v.parse().ok()).unwrap_or(4000.0);
     page.set_viewport((1280.0, batch_px as f32));
     let mut s = State {
