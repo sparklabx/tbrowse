@@ -472,7 +472,6 @@ dependencies = [
 [[package]]
 name = "cosmic-text"
 version = "0.14.2"
-source = "git+https://github.com/h4ckf0r0day/obscura?rev=0ecc41770da5c5300227dd83a15bfa1e5100d5d4#0ecc41770da5c5300227dd83a15bfa1e5100d5d4"
 dependencies = [
  "bitflags",
  "fontdb 0.16.2",
@@ -963,9 +962,9 @@ dependencies = [
 
 [[package]]
 name = "form_urlencoded"
-version = "1.2.2"
+version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cb4cb245038516f5f85277875cdaa4f7d2c9a0fa0468de06ed190163b1581fcf"
+checksum = "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e"
 dependencies = [
  "percent-encoding",
 ]
@@ -1772,7 +1771,6 @@ dependencies = [
 [[package]]
 name = "obscura-browser"
 version = "0.1.0"
-source = "git+https://github.com/h4ckf0r0day/obscura?rev=0ecc41770da5c5300227dd83a15bfa1e5100d5d4#0ecc41770da5c5300227dd83a15bfa1e5100d5d4"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1792,7 +1790,6 @@ dependencies = [
 [[package]]
 name = "obscura-dom"
 version = "0.1.0"
-source = "git+https://github.com/h4ckf0r0day/obscura?rev=0ecc41770da5c5300227dd83a15bfa1e5100d5d4#0ecc41770da5c5300227dd83a15bfa1e5100d5d4"
 dependencies = [
  "cssparser",
  "html5ever",
@@ -1807,7 +1804,6 @@ dependencies = [
 [[package]]
 name = "obscura-js"
 version = "0.1.0"
-source = "git+https://github.com/h4ckf0r0day/obscura?rev=0ecc41770da5c5300227dd83a15bfa1e5100d5d4#0ecc41770da5c5300227dd83a15bfa1e5100d5d4"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -1816,6 +1812,7 @@ dependencies = [
  "base64 0.22.1",
  "cbc",
  "ctr",
+ "data-url",
  "deno_core",
  "deno_error",
  "getrandom 0.2.17",
@@ -1841,7 +1838,6 @@ dependencies = [
 [[package]]
 name = "obscura-net"
 version = "0.1.0"
-source = "git+https://github.com/h4ckf0r0day/obscura?rev=0ecc41770da5c5300227dd83a15bfa1e5100d5d4#0ecc41770da5c5300227dd83a15bfa1e5100d5d4"
 dependencies = [
  "async-trait",
  "compression-codecs",
@@ -1861,7 +1857,6 @@ dependencies = [
 [[package]]
 name = "obscura-render"
 version = "0.1.0"
-source = "git+https://github.com/h4ckf0r0day/obscura?rev=0ecc41770da5c5300227dd83a15bfa1e5100d5d4#0ecc41770da5c5300227dd83a15bfa1e5100d5d4"
 dependencies = [
  "ab_glyph",
  "base64 0.22.1",
@@ -1883,7 +1878,6 @@ dependencies = [
 [[package]]
 name = "obscura-ssrf"
 version = "0.1.0"
-source = "git+https://github.com/h4ckf0r0day/obscura?rev=0ecc41770da5c5300227dd83a15bfa1e5100d5d4#0ecc41770da5c5300227dd83a15bfa1e5100d5d4"
 
 [[package]]
 name = "once_cell"
@@ -3029,7 +3023,6 @@ dependencies = [
 [[package]]
 name = "taffy"
 version = "0.12.1"
-source = "git+https://github.com/h4ckf0r0day/obscura?rev=0ecc41770da5c5300227dd83a15bfa1e5100d5d4#0ecc41770da5c5300227dd83a15bfa1e5100d5d4"
 dependencies = [
  "arrayvec",
  "grid",
@@ -3446,9 +3439,9 @@ dependencies = [
 
 [[package]]
 name = "url"
-version = "2.5.8"
+version = "2.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ff67a8a4397373c3ef660812acab3268222035010ab8680ec4215f38ba3d0eed"
+checksum = "f00cd2407bb42c0ef17be88d4cf020f5cceffd121665bac9b8b9493a369b3b1a"
 dependencies = [
  "form_urlencoded",
  "idna",

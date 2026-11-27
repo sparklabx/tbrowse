@@ -46,11 +46,18 @@ pub struct Engine {
     pub events: mpsc::Receiver<Event>,
 }
 
+/// Obscura main runs V8 on 512 MiB stacks (its own CLI does); the default 2 MiB is too small.
+fn big_stack_thread(f: impl FnOnce() + Send + 'static) {
+    std::thread::Builder::new().stack_size(512 * 1024 * 1024).spawn(f).expect("spawn thread");
+}
+
 impl Engine {
     pub fn spawn(width: usize) -> Engine {
         let (cmds, cmd_rx) = unbounded_channel();
         let (tx, events) = mpsc::channel();
-        std::thread::spawn(move || {
+        big_stack_thread(move || {
+            // Obscura main's JS bootstrap overflows V8's default ~1 MB limit; the thread stack above allows this.
+            obscura_js::set_v8_flags("--stack-size=100000");
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio runtime");
             rt.block_on(run(cmd_rx, tx, width));
         });
@@ -142,7 +149,7 @@ async fn stylesheets(client: &Arc<ObscuraHttpClient>, base: &Url, dom: &DomTree)
 /// Returns the title, lines and the resolved href of each link in them.
 fn early_render(url: Url, html: String, width: usize, batch_px: f64) -> tokio::sync::oneshot::Receiver<(String, Vec<Line>, HashMap<NodeId, String>)> {
     let (tx, rx) = tokio::sync::oneshot::channel();
-    std::thread::spawn(move || {
+    big_stack_thread(move || {
         let mut p = Page::new("tbrowse-early".into(), Arc::new(BrowserContext::new("tbrowse-early".into())));
         p.set_viewport((1280.0, batch_px as f32));
         p.url = Some(url.clone());

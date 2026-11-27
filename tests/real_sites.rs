@@ -91,3 +91,38 @@ fn github_early_render_comes_first_and_hides_menus() {
     assert!(!lines.iter().any(|l| l.text.contains("Customer Stories")), "CSS-hidden menus showing");
     assert!(next_page(&e, Duration::from_secs(60)).is_some(), "no real page after the early one");
 }
+
+/// Asset rows (name, digest, size, date; 300 columns so they fit) are a flex row on GitHub: they must join on one line, cheaply.
+#[test]
+#[ignore]
+fn github_release_asset_rows_join_and_layout_is_fast() {
+    use obscura_browser::{BrowserContext, Page, WaitUntil};
+    // same thread setup as Engine: V8 on a big stack
+    let out = std::thread::Builder::new().stack_size(512 << 20).spawn(|| {
+        obscura_js::set_v8_flags("--stack-size=100000");
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let mut p = Page::new("p".into(), std::sync::Arc::new(BrowserContext::new("p".into())));
+            p.set_viewport((1280.0, 4000.0));
+            p.navigate_with_wait("https://github.com/BurntSushi/ripgrep/releases", WaitUntil::Load).await.unwrap();
+            p.settle(2000).await;
+            p.evaluate("[...document.querySelectorAll('button')].find(b => b.textContent.includes('Show all'))?.click()");
+            p.settle(2000).await;
+            let t = Instant::now();
+            let styles = p.js.as_ref().unwrap().accessibility_styles();
+            let styles_ms = t.elapsed();
+            let t = Instant::now();
+            let lines = p.with_dom(|d| tbrowse::layout::layout(d, &styles, 300)).unwrap();
+            (styles_ms, t.elapsed(), lines)
+        })
+    }).unwrap().join().unwrap();
+    let (styles_ms, layout_ms, lines) = out;
+    println!("accessibility_styles {styles_ms:?}, layout {layout_ms:?}, {} lines", lines.len());
+    let row = lines.iter().find(|l| {
+        let parts: Vec<&str> = l.text.split("  ").collect();
+        parts.len() >= 3 && parts[0].trim_start_matches("• ").starts_with("ripgrep-") && parts.iter().any(|p| p.contains("MB")) && parts[parts.len() - 1].starts_with("20")
+    });
+    assert!(row.is_some(), "no one-line asset row; ripgrep lines: {:?}",
+        lines.iter().filter(|l| l.text.contains("ripgrep-")).take(5).map(|l| &l.text).collect::<Vec<_>>());
+    assert!(layout_ms < Duration::from_millis(20), "layout took {layout_ms:?}");
+}

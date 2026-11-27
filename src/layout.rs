@@ -1,7 +1,10 @@
-//! DOM → terminal lines, directly in cells. CSS sizes, flex, grid and floats are ignored.
+//! DOM → terminal lines, directly in cells. CSS sizes, grid and floats are ignored; flex
+//! rows of one-line items are joined.
 use obscura_dom::{DomTree, NodeId};
 use obscura_js::runtime::AccessibilityStyle;
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use unicode_width::UnicodeWidthChar;
 
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -36,7 +39,13 @@ struct Layout<'a> {
     lists: Vec<Option<usize>>,
     pre: usize,
     details_open: bool,
+    /// flex items already measured on one endless line (shared by all sub-layouts): nested
+    /// rows would otherwise be re-measured at every level
+    items: Rc<RefCell<HashMap<NodeId, Item>>>,
 }
+
+#[derive(Clone)]
+enum Item { Empty, One(Line), Many }
 
 const BLOCK: &[&str] = &[
     "address", "article", "aside", "blockquote", "details", "dialog", "dd", "div", "dl", "dt", "fieldset",
@@ -50,7 +59,7 @@ impl<'a> Layout<'a> {
     fn new(dom: &'a DomTree, styles: &'a HashMap<NodeId, AccessibilityStyle>, width: usize) -> Self {
         Layout {
             dom, styles, width: width.max(1), lines: vec![], cur: Line::default(), space: false, blank: false,
-            heading: 0, link: None, indent: 0, marker: None, lists: vec![], pre: 0, details_open: false,
+            heading: 0, link: None, indent: 0, marker: None, lists: vec![], pre: 0, details_open: false, items: Default::default(),
         }
     }
 
@@ -77,7 +86,8 @@ impl<'a> Layout<'a> {
         if style.is_some_and(|s| s.display_none) { return }
         let hidden = style.and_then(|s| s.visibility_hidden).unwrap_or(hidden);
 
-        let block = BLOCK.contains(&tag.as_str());
+        // computed display wins; the tag list is only the fallback when there is no style
+        let block = style.map_or_else(|| BLOCK.contains(&tag.as_str()), |s| !s.inline);
         // lists stay tight: no blank lines inside them
         let spaced = SPACED.contains(&tag.as_str()) && self.lists.is_empty();
         let heading = matches!(tag.as_str(), "h1" | "h2" | "h3" | "h4" | "h5" | "h6");
@@ -117,7 +127,9 @@ impl<'a> Layout<'a> {
             self.space = true;
         }
 
-        for c in children { self.walk(c, hidden) }
+        if !style.is_some_and(|s| s.flex_row) || !self.flex_row(&children, hidden) {
+            for c in children { self.walk(c, hidden) }
+        }
 
         if tag == "li" {
             self.indent -= marker_width;
@@ -129,6 +141,64 @@ impl<'a> Layout<'a> {
         self.link = saved_link;
         if block { self.flush() }
         if spaced { self.blank = true }
+    }
+
+    /// Flex row whose items each fit on one line: join them on the flow, two spaces apart,
+    /// wrapping between items. Returns false (nothing emitted) if any item needs several lines.
+    /// shortcut: source order, row-reverse and justify-content ignored.
+    fn flex_row(&mut self, children: &[NodeId], hidden: bool) -> bool {
+        let items: Vec<NodeId> = children.iter().copied().filter(|&c| {
+            self.dom.with_node(c, |n| n.is_element() || n.text_content_of_text_node().is_some_and(|t| !t.trim().is_empty()))
+                .unwrap_or(false)
+        }).collect();
+        if items.len() < 2 { return false }
+        let mut cells = vec![];
+        for c in items {
+            let cached = self.items.borrow().get(&c).cloned();
+            let item = cached.unwrap_or_else(|| {
+                let mut l = Layout::new(self.dom, self.styles, 1 << 20);
+                (l.link, l.heading, l.items) = (self.link, self.heading, self.items.clone());
+                l.walk(c, hidden);
+                l.flush();
+                let mut lines: Vec<Line> = l.lines.into_iter().filter(|x| !x.links.is_empty()).collect();
+                let item = match lines.len() {
+                    0 => Item::Empty,
+                    1 => Item::One(lines.remove(0)),
+                    _ => Item::Many,
+                };
+                self.items.borrow_mut().insert(c, item.clone());
+                item
+            });
+            match item {
+                Item::Empty => {}
+                Item::One(line) => cells.push(line),
+                Item::Many => return false,
+            }
+        }
+        let saved = self.link;
+        for cell in cells {
+            if !self.cur.links.is_empty() {
+                if self.cur.links.len() + 2 + cell.links.len() <= self.width {
+                    self.link = None;
+                    self.push(' ');
+                    self.push(' ');
+                } else {
+                    self.flush();
+                }
+            }
+            let mut pos = 0;
+            for ch in cell.text.chars() {
+                let w = ch.width().unwrap_or(0);
+                if self.cur.links.len() + w > self.width { self.flush() }
+                self.link = cell.links.get(pos).copied().flatten();
+                self.push(ch);
+                pos += w;
+            }
+            self.cur.bold |= cell.bold;
+        }
+        self.link = saved;
+        self.space = false;
+        true
     }
 
     /// Column grid. shortcut: colspan/rowspan ignored, upgrade if real tables look broken.
@@ -146,10 +216,11 @@ impl<'a> Layout<'a> {
         let rows: Vec<Vec<NodeId>> = rows.into_iter().filter(|&r| self.shown(r)).map(|r| {
             self.dom.children(r).into_iter().filter(|&c| matches!(self.tag(c).as_str(), "td" | "th") && self.shown(c)).collect()
         }).collect();
-        let (dom, styles, link) = (self.dom, self.styles, self.link);
+        let (dom, styles, link, items) = (self.dom, self.styles, self.link, self.items.clone());
         let cell = |c: NodeId, width: usize| {
             let mut l = Layout::new(dom, styles, width);
             l.link = link;
+            l.items = items.clone();
             l.walk(c, hidden);
             l.flush();
             l.lines

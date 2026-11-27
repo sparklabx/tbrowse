@@ -17,3 +17,11 @@ url = "2"  # already in Obscura's tree; its http_client takes url::Url
 [profile.release]
 strip = true
 lto = true
+
+# Locally patched Obscura (adds inline/flex_row to AccessibilityStyle); see docs/design.md.
+[patch."https://github.com/h4ckf0r0day/obscura"]
+obscura-browser = { path = "obscura/crates/obscura-browser" }
+obscura-dom = { path = "obscura/crates/obscura-dom" }
+obscura-js = { path = "obscura/crates/obscura-js" }
+obscura-net = { path = "obscura/crates/obscura-net" }
+obscura-render = { path = "obscura/crates/obscura-render" }

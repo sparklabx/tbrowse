@@ -116,10 +116,24 @@ macOS, MSVC on Windows) and plain `cargo build`. Nothing below is needed.
 debug build of `obscura-cli`, release/LTO builds (~4 min cold, ~45 s
 incremental), and `cargo install cargo-nextest` + `cargo nextest run`.
 
+## Patched Obscura
+
+tbrowse builds against the local `./obscura` checkout (Obscura `main`, past the
+pinned `0ecc417`) via `[patch."https://github.com/h4ckf0r0day/obscura"]` in
+`Cargo.toml`. The patch adds `inline` (inline-level box) and `flex_row` (flex
+container with a horizontal main axis) to `AccessibilityStyle`, filled on both
+the layout and the cascade-only paths. Line breaks follow computed `display`
+(the BLOCK tag list is only the fallback when a node has no style). Upstream PR
+pending. Obscura main also needs V8 on a big thread stack and
+`--stack-size` (see `big_stack_thread` in `src/engine.rs`).
+
 ## Known limits
 
-- The layout doesn't follow the site's visual design: no side-by-side columns,
-  and the order is source order.
+- The layout doesn't follow the site's visual design. Short flex rows (nav
+  bars, asset rows: every item one line) join onto one line, two spaces apart,
+  and wrap at the terminal edge. Big areas (sidebar + main) stay stacked in
+  source order, because their items are multi-line. Grid, `flex-wrap`,
+  `justify-content` and `row-reverse` order aren't handled.
 - Reading positions from JS (`getBoundingClientRect`, `scrollIntoView`) costs a
   full layout per `evaluate` call (~650 ms on GitHub), even when nothing changed.
 - Infinite scroll advances one batch at a time.

@@ -26,9 +26,9 @@ fn hidden_elements_are_skipped() {
     use obscura_js::runtime::AccessibilityStyle;
     let dom = parse_html(r#"<p>a</p><p id=gone>b</p><div id=inv>c <span id=vis>d</span></div>"#);
     let styles = HashMap::from([
-        (by_id(&dom, "gone"), AccessibilityStyle { display_none: true, visibility_hidden: None }),
-        (by_id(&dom, "inv"), AccessibilityStyle { display_none: false, visibility_hidden: Some(true) }),
-        (by_id(&dom, "vis"), AccessibilityStyle { display_none: false, visibility_hidden: Some(false) }),
+        (by_id(&dom, "gone"), AccessibilityStyle { display_none: true, visibility_hidden: None, ..Default::default() }),
+        (by_id(&dom, "inv"), AccessibilityStyle { display_none: false, visibility_hidden: Some(true), ..Default::default() }),
+        (by_id(&dom, "vis"), AccessibilityStyle { display_none: false, visibility_hidden: Some(false), ..Default::default() }),
     ]);
     let lines: Vec<_> = layout(&dom, &styles, 80).into_iter().map(|l| l.text).collect();
     assert_eq!(lines, ["a", "", "d"]);
@@ -83,4 +83,61 @@ fn closed_details_show_only_a_clickable_summary() {
     assert_eq!(text(&html("open"), 80), ["▾ Assets", "file.zip"]);
     let dom = parse_html(&html(""));
     assert!(layout(&dom, &HashMap::new(), 80)[0].links.iter().all(|&l| l == Some(by_id(&dom, "s"))));
+}
+
+/// Lines for `html` where each `(id, inline, flex_row)` gets a computed style.
+fn styled(html: &str, spec: &[(&str, bool, bool)], width: usize) -> (obscura_dom::DomTree, Vec<tbrowse::layout::Line>) {
+    use obscura_js::runtime::AccessibilityStyle;
+    let dom = parse_html(html);
+    let styles = spec.iter()
+        .map(|&(id, inline, flex_row)| (by_id(&dom, id), AccessibilityStyle { inline, flex_row, ..Default::default() }))
+        .collect();
+    let lines = layout(&dom, &styles, width);
+    (dom, lines)
+}
+
+fn texts(lines: &[tbrowse::layout::Line]) -> Vec<&str> {
+    lines.iter().map(|l| l.text.as_str()).collect()
+}
+
+#[test]
+fn flex_row_of_one_line_items_joins() {
+    let (_, l) = styled("<div id=r><div>a.zip</div><div>2 MB</div><div>Jul 15</div></div>", &[("r", false, true)], 80);
+    assert_eq!(texts(&l), ["a.zip  2 MB  Jul 15"]);
+}
+
+#[test]
+fn flex_row_with_a_multi_line_item_stacks() {
+    let (_, l) = styled("<div id=r><div>a</div><div>b<br>c</div></div>", &[("r", false, true)], 80);
+    assert_eq!(texts(&l), ["a", "b", "c"]);
+}
+
+#[test]
+fn joined_row_wraps_at_item_boundaries() {
+    let (_, l) = styled("<div id=r><div>aaaa</div><div>bbbb</div><div>cccc</div></div>", &[("r", false, true)], 11);
+    assert_eq!(texts(&l), ["aaaa  bbbb", "cccc"]);
+    let (_, l) = styled("<div id=r><div>a</div><div>bbbbbbbb</div></div>", &[("r", false, true)], 5);
+    assert_eq!(texts(&l), ["a", "bbbbb", "bbb"]);
+}
+
+#[test]
+fn computed_display_overrides_the_tag() {
+    let (_, l) = styled("<div>a<div id=i>b</div>c<span id=k>d</span>e</div>", &[("i", true, false), ("k", false, false)], 80);
+    assert_eq!(texts(&l), ["abc", "d", "e"]);
+}
+
+#[test]
+fn flex_column_stays_stacked() {
+    let (_, l) = styled("<div id=r><div>a</div><div>b</div></div>", &[("r", false, false)], 80);
+    assert_eq!(texts(&l), ["a", "b"]);
+}
+
+#[test]
+fn links_in_a_joined_row_keep_their_cells() {
+    let (dom, l) = styled(
+        r#"<div id=r><a id=x href=/x>ab</a><span id=s>cd</span><a id=y href=/y>e</a></div>"#,
+        &[("r", false, true), ("s", true, false), ("x", true, false), ("y", true, false)], 80);
+    let (x, y) = (Some(by_id(&dom, "x")), Some(by_id(&dom, "y")));
+    assert_eq!(texts(&l), ["ab  cd  e"]);
+    assert_eq!(l[0].links, [x, x, None, None, None, None, None, None, y]);
 }
