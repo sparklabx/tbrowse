@@ -4,7 +4,7 @@ use obscura_browser::{BrowserContext, Page, WaitUntil};
 use obscura_dom::NodeId;
 use std::collections::VecDeque;
 use std::future::Future;
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Mutex};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
 const SETTLE_MS: u64 = 2000;
@@ -73,12 +73,18 @@ struct State {
 }
 
 async fn run(cmds: UnboundedReceiver<Cmd>, tx: mpsc::Sender<Event>, width: usize) {
+    // Obscura waits up to 1 s per phase for images/fonts; text layout doesn't need them
+    for k in ["OBSCURA_RENDER_RESOURCE_WARMUP_MS", "OBSCURA_RENDER_RESOURCE_POST_SCRIPT_WARMUP_MS", "OBSCURA_RENDER_RESOURCE_SETTLE_WARMUP_MS"] {
+        std::env::set_var(k, "0");
+    }
     let mut ctx = BrowserContext::new("tbrowse".into());
     ctx.set_allow_file_access(true); // the user opens local files on purpose; pages still can't reach file://
     let mut page = Page::new("tbrowse".into(), Arc::new(ctx));
     // shortcut: Obscura (0ecc417) keeps currentTarget as a plain field, so GitHub's delegated-events
     // handlers (e.g. "Show all assets") break; remove when Obscura puts it on Event.prototype.
-    page.add_preload_script("(()=>{const m=new WeakMap();Object.defineProperty(Event.prototype,'currentTarget',{configurable:true,get(){return m.get(this)??null},set(v){m.set(this,v)}})})()");
+    // delegated-events also gives events an own getter-only currentTarget, and Obscura's next
+    // `event.currentTarget = node` then throws and aborts the click; Chrome lets the page's getter win.
+    page.add_preload_script("(()=>{const m=new WeakMap(),dp=Object.defineProperty;dp(Event.prototype,'currentTarget',{configurable:true,get(){return m.get(this)??null},set(v){m.set(this,v)}});Object.defineProperty=function(o,k,d){if(k==='currentTarget'&&o instanceof Event&&d&&d.get&&!d.set)d={...d,set(){}};return dp.call(this,o,k,d)}})()");
     let batch_px = std::env::var("TBROWSE_BATCH_PX").ok().and_then(|v| v.parse().ok()).unwrap_or(4000.0);
     page.set_viewport((1280.0, batch_px as f32));
     let mut s = State {
@@ -118,6 +124,26 @@ async fn cancellable<T>(cmds: &mut UnboundedReceiver<Cmd>, queued: &mut VecDeque
             },
         }
     }
+}
+
+/// `Page::settle` can overrun its budget by seconds inside one long JS task, so stop V8 at the budget.
+/// The caller must `cancel_v8_termination` afterwards.
+async fn settle(page: &mut Page) {
+    struct Done(Arc<Mutex<bool>>);
+    impl Drop for Done {
+        fn drop(&mut self) { *self.0.lock().unwrap() = true }
+    }
+    let done = Done(Arc::new(Mutex::new(false)));
+    if let Some(isolate) = page.isolate_handle() {
+        let done = done.0.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(SETTLE_MS));
+            // under the lock, so it can't fire after settle returned and other JS started
+            let done = done.lock().unwrap();
+            if !*done { isolate.terminate_execution(); }
+        });
+    }
+    page.settle(SETTLE_MS).await;
 }
 
 impl State {
@@ -162,9 +188,10 @@ impl State {
         let page = &mut self.page;
         let r = cancellable(&mut self.cmds, &mut self.queued, async {
             page.navigate_with_wait(url, WaitUntil::Load).await?;
-            page.settle(SETTLE_MS).await;
+            settle(page).await;
             Ok::<_, obscura_browser::page::PageError>(())
         }).await;
+        self.page.cancel_v8_termination();
         if let Some(Err(e)) = &r { self.send(Event::Error(format!("{url}: {e}"))) }
         matches!(r, Some(Ok(())))
     }
@@ -180,9 +207,10 @@ impl State {
         let page = &mut self.page;
         let r = cancellable(&mut self.cmds, &mut self.queued, async {
             let navigated = page.process_pending_navigation().await;
-            page.settle(SETTLE_MS).await;
+            settle(page).await;
             navigated
         }).await;
+        self.page.cancel_v8_termination();
         match r {
             Some(Ok(true)) => self.remember(prev),
             Some(Err(e)) => self.send(Event::Error(e.to_string())),

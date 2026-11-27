@@ -53,3 +53,20 @@ fn github_release_show_all_assets() {
     assert!(assets(&lines) > before, "still {before} assets after Show all");
 }
 
+#[test]
+#[ignore]
+fn github_org_repo_link_navigates() {
+    let e = Engine::spawn(100);
+    e.send(Cmd::Open("https://github.com/orgs/sparklabx/repositories".into()));
+    let lines = next_page(&e, Duration::from_secs(60)).expect("org page");
+    let link = lines.iter().find(|l| l.text.contains("drawio-ai-kit")).expect("a drawio-ai-kit line");
+    e.send(Cmd::Click(link.links.iter().flatten().next().copied().expect("repo name is a link")));
+    let end = Instant::now() + Duration::from_secs(60);
+    loop {
+        match e.events.recv_timeout(end.saturating_duration_since(Instant::now())).expect("page after click") {
+            Event::Page { url, .. } => { assert_eq!(url, "https://github.com/sparklabx/drawio-ai-kit"); break }
+            Event::Error(err) => panic!("{err}"),
+            _ => {}
+        }
+    }
+}
