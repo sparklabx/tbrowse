@@ -3051,8 +3051,10 @@ dependencies = [
  "obscura-browser",
  "obscura-dom",
  "obscura-js",
+ "obscura-net",
  "tokio",
  "unicode-width",
+ "url",
 ]
 
 [[package]]

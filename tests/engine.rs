@@ -20,7 +20,7 @@ fn wait(e: &Engine, want: impl Fn(&Event) -> bool) -> Event {
 }
 
 fn page_text(e: &Engine) -> Vec<String> {
-    match wait(e, |ev| matches!(ev, Event::Page { .. })) {
+    match wait(e, |ev| matches!(ev, Event::Page { early: false, .. })) {
         Event::Page { lines, .. } => lines.into_iter().map(|l| l.text).collect(),
         _ => unreachable!(),
     }
@@ -37,7 +37,7 @@ fn open_runs_js_and_skips_css_hidden() {
 }
 
 fn page_lines(e: &Engine) -> Vec<tbrowse::layout::Line> {
-    match wait(e, |ev| matches!(ev, Event::Page { .. })) {
+    match wait(e, |ev| matches!(ev, Event::Page { early: false, .. })) {
         Event::Page { lines, .. } => lines,
         _ => unreachable!(),
     }
@@ -100,7 +100,7 @@ fn cancel_abandons_a_hung_load() {
     e.send(Cmd::Cancel);
     e.send(Cmd::Open(next));
     let t = Instant::now();
-    wait(&e, |ev| matches!(ev, Event::Page { lines, .. } if lines.first().is_some_and(|l| l.text == "next")));
+    wait(&e, |ev| matches!(ev, Event::Page { lines, early: false, .. } if lines.first().is_some_and(|l| l.text == "next")));
     assert!(t.elapsed() < Duration::from_secs(5), "took {:?}", t.elapsed());
 }
 

@@ -7,7 +7,7 @@ fn next_page(e: &Engine, timeout: Duration) -> Option<Vec<Line>> {
     let end = Instant::now() + timeout;
     loop {
         match e.events.recv_timeout(end.saturating_duration_since(Instant::now())).ok()? {
-            Event::Page { lines, .. } => return Some(lines),
+            Event::Page { lines, early: false, .. } => return Some(lines),
             Event::Error(err) => panic!("{err}"),
             _ => {}
         }
@@ -64,9 +64,30 @@ fn github_org_repo_link_navigates() {
     let end = Instant::now() + Duration::from_secs(60);
     loop {
         match e.events.recv_timeout(end.saturating_duration_since(Instant::now())).expect("page after click") {
-            Event::Page { url, .. } => { assert_eq!(url, "https://github.com/sparklabx/drawio-ai-kit"); break }
+            Event::Page { url, early: false, .. } => { assert_eq!(url, "https://github.com/sparklabx/drawio-ai-kit"); break }
             Event::Error(err) => panic!("{err}"),
             _ => {}
         }
     }
+}
+
+#[test]
+#[ignore]
+fn github_early_render_comes_first_and_hides_menus() {
+    let e = Engine::spawn(100);
+    let start = Instant::now();
+    e.send(Cmd::Open("https://github.com/BurntSushi/ripgrep/releases".into()));
+    let lines = loop {
+        match e.events.recv_timeout(Duration::from_secs(60)).expect("an early render") {
+            Event::Page { lines, early: true, .. } => break lines,
+            Event::Page { .. } => panic!("the real page came before the early render"),
+            Event::Error(err) => panic!("{err}"),
+            _ => {}
+        }
+    };
+    println!("early render after {:?}, {} lines", start.elapsed(), lines.len());
+    assert!(lines.iter().any(|l| l.text.contains("ripgrep")), "no page text");
+    // GitHub's header menus are hidden only by external CSS
+    assert!(!lines.iter().any(|l| l.text.contains("Customer Stories")), "CSS-hidden menus showing");
+    assert!(next_page(&e, Duration::from_secs(60)).is_some(), "no real page after the early one");
 }

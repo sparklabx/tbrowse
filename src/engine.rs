@@ -1,13 +1,21 @@
 //! Engine thread: owns the Obscura `Page` (DOM, V8, network) and sends laid-out lines to the UI.
 use crate::layout::{layout, Line};
 use obscura_browser::{BrowserContext, Page, WaitUntil};
-use obscura_dom::NodeId;
-use std::collections::VecDeque;
+use obscura_dom::{parse_html, DomTree, NodeId};
+use obscura_net::ObscuraHttpClient;
+use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::sync::{mpsc, Arc, Mutex};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+use url::Url;
 
 const SETTLE_MS: u64 = 2000;
+/// Like Chrome's paint holding: keep the old screen this long before showing the early render.
+/// shortcut: guessed value (Chrome's real timeout unverified), tune after use.
+const EARLY_MS: u64 = 500;
+/// Per-stylesheet budget for the early render.
+const CSS_MS: u64 = 1000;
 const CACHED_PAGES: usize = 10;
 
 pub enum Cmd {
@@ -26,7 +34,8 @@ pub enum Cmd {
 #[derive(Debug)]
 pub enum Event {
     Loading(String),
-    Page { url: String, title: String, lines: Vec<Line> },
+    /// `early`: a render of the HTML + CSS without page scripts; the real `Page` follows.
+    Page { url: String, title: String, lines: Vec<Line>, early: bool },
     /// The DOM changed since the last `Page`; `Redraw` shows it.
     Updated,
     Error(String),
@@ -111,15 +120,68 @@ async fn run(cmds: UnboundedReceiver<Cmd>, tx: mpsc::Sender<Event>, width: usize
     }
 }
 
+/// The page's `<link rel=stylesheet>` sheets as inline `<style>` blocks, fetched in parallel.
+/// A sheet that misses CSS_MS is skipped: Obscura's client waits 30 s, and one hung sheet would stall the early render.
+/// shortcut: ignores @import and media=, upgrade if early renders show junk those would hide.
+async fn stylesheets(client: &Arc<ObscuraHttpClient>, base: &Url, dom: &DomTree) -> String {
+    let hrefs = dom.query_selector_all("link[rel~=stylesheet]").unwrap_or_default().into_iter()
+        .filter_map(|id| dom.get_node(id)?.get_attribute("href").and_then(|h| base.join(h).ok()));
+    let tasks: Vec<_> = hrefs.map(|u| {
+        let c = client.clone();
+        tokio::spawn(async move { tokio::time::timeout(std::time::Duration::from_millis(CSS_MS), c.fetch(&u)).await })
+    }).collect();
+    let mut css = String::new();
+    for t in tasks {
+        if let Ok(Ok(Ok(r))) = t.await { css += &format!("<style>{}</style>\n", r.text()) }
+    }
+    css
+}
+
+/// Lay out HTML (stylesheets inlined) without running page scripts, on its own thread: V8 requires
+/// isolates on one thread to drop in reverse creation order, and the main Page swaps its isolate mid-load.
+/// Returns the title, lines and the resolved href of each link in them.
+fn early_render(url: Url, html: String, width: usize, batch_px: f64) -> tokio::sync::oneshot::Receiver<(String, Vec<Line>, HashMap<NodeId, String>)> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let mut p = Page::new("tbrowse-early".into(), Arc::new(BrowserContext::new("tbrowse-early".into())));
+        p.set_viewport((1280.0, batch_px as f32));
+        p.url = Some(url.clone());
+        p.dom = Some(parse_html(&html));
+        p.resume_js(); // starts V8 on the DOM; page scripts don't run
+        let styles = p.js.as_ref().map(|js| js.accessibility_styles()).unwrap_or_default();
+        let r = p.with_dom(|d| {
+            let title = d.query_selector("title").ok().flatten().map(|t| d.text_content(t)).unwrap_or_default();
+            let lines = layout(d, &styles, width);
+            let hrefs = lines.iter().flat_map(|l| l.links.iter().flatten()).filter_map(|&id| {
+                Some((id, url.join(d.get_node(id)?.get_attribute("href")?).ok()?.to_string()))
+            }).collect();
+            (title.trim().to_string(), lines, hrefs)
+        });
+        if let Some(r) = r { let _ = tx.send(r); }
+    });
+    rx
+}
+
+/// Href of each link in the early render on screen while the real page loads.
+type Early = RefCell<Option<HashMap<NodeId, String>>>;
+
 /// Run `f` unless Esc arrives first; other commands wait in `queued`.
+/// While an early render is shown, a click on an href link cancels and opens it (as a browser
+/// follows links before scripts run); other clicks are dropped, their ids aren't in the real DOM.
 /// shortcut: a cancelled load leaves whatever DOM Obscura had so far, upgrade if that shows broken pages.
-async fn cancellable<T>(cmds: &mut UnboundedReceiver<Cmd>, queued: &mut VecDeque<Cmd>, f: impl Future<Output = T>) -> Option<T> {
+async fn cancellable<T>(cmds: &mut UnboundedReceiver<Cmd>, queued: &mut VecDeque<Cmd>, early: Option<&Early>, f: impl Future<Output = T>) -> Option<T> {
     tokio::pin!(f);
     loop {
         tokio::select! {
             r = &mut f => return Some(r),
             c = cmds.recv() => match c {
                 Some(Cmd::Cancel) | None => return None,
+                Some(Cmd::Click(nid)) if early.is_some_and(|e| e.borrow().is_some()) => {
+                    if let Some(href) = early.unwrap().borrow().as_ref().unwrap().get(&nid) {
+                        queued.push_back(Cmd::Open(href.clone()));
+                        return None;
+                    }
+                }
                 Some(c) => queued.push_back(c),
             },
         }
@@ -151,7 +213,7 @@ impl State {
         match cmd {
             Cmd::Open(url) => {
                 let prev = (self.page.url_string(), self.lines.clone());
-                if self.load(&url).await { self.remember(prev) }
+                if self.load(&url, true).await { self.remember(prev) }
                 self.render();
             }
             Cmd::Click(nid) => self.click(nid).await,
@@ -162,11 +224,11 @@ impl State {
                         // instant from cache, then the fresh page: cached link ids point into the old DOM
                         self.lines = lines;
                         self.send_page();
-                        self.load(&url).await;
+                        self.load(&url, false).await;
                         self.render();
                     }
                     None => {
-                        self.load(&url).await;
+                        self.load(&url, false).await;
                         self.render();
                     }
                 }
@@ -182,14 +244,47 @@ impl State {
     }
 
     /// False if the load failed or was cancelled.
-    async fn load(&mut self, url: &str) -> bool {
+    /// With `early`, a slow page first shows its HTML + stylesheets laid out without running page scripts.
+    /// shortcut: following a link from the early render counts as a cancel, so the page before
+    /// it drops out of Back history (same as Esc today); fix both if it bothers.
+    async fn load(&mut self, url: &str, early: bool) -> bool {
         self.send(Event::Loading(url.to_string()));
         self.batch_top = 0.0;
-        let page = &mut self.page;
-        let r = cancellable(&mut self.cmds, &mut self.queued, async {
-            page.navigate_with_wait(url, WaitUntil::Load).await?;
-            settle(page).await;
-            Ok::<_, obscura_browser::page::PageError>(())
+        let start = tokio::time::Instant::now();
+        let shown = Early::default();
+        let (page, tx, width, batch_px) = (&mut self.page, &self.tx, self.width, self.batch_px);
+        // the same client as the navigation, so cookies match; documents aren't cached, so this is a second GET
+        // shortcut: a one-time link (login, email confirm) gets used up by this second GET, upgrade if that bites
+        // (real fix: an Obscura hook handing over the navigation's own HTML)
+        let client = page.http_client.clone();
+        let r = cancellable(&mut self.cmds, &mut self.queued, Some(&shown), async {
+            let nav = async {
+                page.navigate_with_wait(url, WaitUntil::Load).await?;
+                settle(page).await;
+                Ok::<_, obscura_browser::page::PageError>(())
+            };
+            tokio::pin!(nav);
+            let html = async {
+                if !early { return None }
+                let resp = client.fetch(&Url::parse(url).ok()?).await.ok().filter(|r| r.is_html())?;
+                let html = resp.text();
+                let css = stylesheets(&client, &resp.url, &parse_html(&html)).await;
+                // Obscura's stylesheet loader is private, so inline the sheets
+                let html = match html.find("</head>") { Some(i) => format!("{}{css}{}", &html[..i], &html[i..]), None => css + &html };
+                // before the costly layout, so pages that finish fast skip it
+                tokio::time::sleep_until(start + std::time::Duration::from_millis(EARLY_MS)).await;
+                let (title, lines, hrefs) = early_render(resp.url.clone(), html, width, batch_px).await.ok()?;
+                Some((resp.url, title, lines, hrefs))
+            };
+            tokio::select! {
+                r = &mut nav => return r,
+                Some((final_url, title, lines, hrefs)) = html => {
+                    let _ = tx.send(Event::Page { url: final_url.to_string(), title, lines, early: true });
+                    let _ = tx.send(Event::Loading(url.to_string()));
+                    *shown.borrow_mut() = Some(hrefs);
+                }
+            }
+            nav.await
         }).await;
         self.page.cancel_v8_termination();
         if let Some(Err(e)) = &r { self.send(Event::Error(format!("{url}: {e}"))) }
@@ -205,7 +300,7 @@ impl State {
         self.batch_top = f64::NAN; // scrollIntoView moved the window, so the next scroll must move it back
         let prev = (self.page.url_string(), self.lines.clone());
         let page = &mut self.page;
-        let r = cancellable(&mut self.cmds, &mut self.queued, async {
+        let r = cancellable(&mut self.cmds, &mut self.queued, None, async {
             let navigated = page.process_pending_navigation().await;
             settle(page).await;
             navigated
@@ -284,7 +379,7 @@ impl State {
     }
 
     fn send_page(&self) {
-        self.send(Event::Page { url: self.page.url_string(), title: self.page.title.clone(), lines: self.lines.clone() });
+        self.send(Event::Page { url: self.page.url_string(), title: self.page.title.clone(), lines: self.lines.clone(), early: false });
     }
 
     fn send(&self, e: Event) {

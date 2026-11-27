@@ -70,8 +70,9 @@ Priority: speed over beauty.
 - **JS toggle:** dropped. Obscura (`0ecc417`) has no way to load a page without
   running its scripts: every navigation starts the JS runtime.
 - **Navigation:** the mouse is always on (Shift+drag to select text), plus
-  Tab/Shift+Tab to cycle links and fields, and Enter to activate. Each cell
-  records the id of the link or field it belongs to, so a click is a lookup.
+  Tab/Shift+Tab or a mouse click to select links and fields, and Enter to
+  activate. Each cell records the id of the link or field it belongs to, so a
+  click is a lookup.
 - **Forms:** links-style. Enter on a field opens a bottom edit line. Nothing
   runs while you type. On commit we set the value through the native value
   setter (so React-controlled inputs accept it), then fire `input` and

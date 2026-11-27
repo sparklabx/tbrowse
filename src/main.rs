@@ -17,6 +17,8 @@ struct Ui {
     url: String,
     top: usize,
     focus: Option<NodeId>,
+    /// The lines on screen are an early render; its link ids aren't in the real DOM.
+    early: bool,
     status: String,
     /// The "Go to" line while it is open.
     prompt: Option<String>,
@@ -28,7 +30,7 @@ fn main() -> std::io::Result<()> {
     let start = std::env::args().nth(1);
     let size = terminal::size()?;
     let engine = Engine::spawn(size.0 as usize);
-    let mut ui = Ui { engine, lines: vec![], url: String::new(), top: 0, focus: None, status: HELP.into(), prompt: None, drawn: vec![], size };
+    let mut ui = Ui { engine, lines: vec![], url: String::new(), top: 0, focus: None, early: false, status: HELP.into(), prompt: None, drawn: vec![], size };
     match start {
         Some(u) => ui.engine.send(Cmd::Open(normalize(&u))),
         None => ui.prompt = Some(String::new()),
@@ -64,7 +66,7 @@ impl Ui {
                             MouseEventKind::ScrollUp => self.scroll_by(-3),
                             MouseEventKind::Down(MouseButton::Left) if (m.row as usize) < self.rows() => {
                                 let link = self.lines.get(self.top + m.row as usize).and_then(|l| l.links.get(m.column as usize)).copied().flatten();
-                                if let Some(nid) = link { self.focus = Some(nid); self.engine.send(Cmd::Click(nid)) }
+                                if let Some(nid) = link { self.focus = Some(nid) } // select only; Enter activates
                             }
                             _ => {}
                         }
@@ -83,8 +85,10 @@ impl Ui {
             while let Ok(ev) = self.engine.events.try_recv() {
                 match ev {
                     Event::Loading(url) => self.status = format!("loading {url} … (Esc cancels)"),
-                    Event::Page { url, title, lines } => {
+                    Event::Page { url, title, lines, early } => {
                         if url != self.url { self.top = 0; self.focus = None }
+                        if self.early { self.focus = None }
+                        self.early = early;
                         self.status = if title.is_empty() { url.clone() } else { format!("{title} — {url}") };
                         self.url = url;
                         self.lines = lines;

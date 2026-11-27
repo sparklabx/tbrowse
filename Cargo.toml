@@ -8,9 +8,11 @@ description = "Links-style terminal browser on embedded Obscura (Rust + V8)"
 obscura-browser = { git = "https://github.com/h4ckf0r0day/obscura", rev = "0ecc41770da5c5300227dd83a15bfa1e5100d5d4", features = ["render"] }
 obscura-dom = { git = "https://github.com/h4ckf0r0day/obscura", rev = "0ecc41770da5c5300227dd83a15bfa1e5100d5d4" }
 obscura-js = { git = "https://github.com/h4ckf0r0day/obscura", rev = "0ecc41770da5c5300227dd83a15bfa1e5100d5d4" }
+obscura-net = { git = "https://github.com/h4ckf0r0day/obscura", rev = "0ecc41770da5c5300227dd83a15bfa1e5100d5d4" }
 tokio = { version = "1", features = ["rt", "time", "sync", "macros"] }
 crossterm = "0.29"
 unicode-width = "0.2"  # wide (CJK/emoji) glyphs take 2 cells
+url = "2"  # already in Obscura's tree; its http_client takes url::Url
 
 [profile.release]
 strip = true
