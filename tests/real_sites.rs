@@ -35,6 +35,7 @@ fn github_release_assets_open() {
 
 #[test]
 #[ignore]
+// Known failure: GitHub's React boundary never hydrates on Obscura. See docs/known-issues.md.
 fn github_release_show_all_assets() {
     let e = Engine::spawn(100);
     e.send(Cmd::Open("https://github.com/BurntSushi/ripgrep/releases".into()));
