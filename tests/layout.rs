@@ -141,3 +141,16 @@ fn links_in_a_joined_row_keep_their_cells() {
     assert_eq!(texts(&l), ["ab  cd  e"]);
     assert_eq!(l[0].links, [x, x, None, None, None, None, None, None, y]);
 }
+
+#[test]
+fn anchors_land_on_the_line_where_the_element_starts() {
+    let dom = parse_html(r#"<p>intro</p><h2 id=sec>Section</h2><p>one two <span id=mid>three</span></p>
+        <a name=old></a><p>last</p><table><tr><td id=cell>x</td></tr></table>"#);
+    let anchors: Vec<Vec<String>> = layout(&dom, &HashMap::new(), 80).into_iter().map(|l| l.anchors).collect();
+    let at = |a: &str| anchors.iter().position(|v| v.iter().any(|x| x == a));
+    assert_eq!(at("sec"), Some(2));
+    assert_eq!(at("mid"), Some(4)); // mid-line: same line as the text before it
+    assert_eq!(at("old"), Some(6)); // empty element: the next line with content
+    assert_eq!(at("cell"), Some(8));
+    assert_eq!(at("missing"), None);
+}

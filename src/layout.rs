@@ -13,6 +13,8 @@ pub struct Line {
     pub bold: bool,
     /// One entry per terminal cell: the link (or other clickable) under it.
     pub links: Vec<Option<NodeId>>,
+    /// `id`s and `<a name>`s of the elements that start on this line (`#section` jump targets).
+    pub anchors: Vec<String>,
 }
 
 pub fn layout(dom: &DomTree, styles: &HashMap<NodeId, AccessibilityStyle>, width: usize) -> Vec<Line> {
@@ -42,6 +44,8 @@ struct Layout<'a> {
     /// flex items already measured on one endless line (shared by all sub-layouts): nested
     /// rows would otherwise be re-measured at every level
     items: Rc<RefCell<HashMap<NodeId, Item>>>,
+    /// anchors seen but not yet placed: they go on the next line that gets content
+    anchors: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -59,7 +63,7 @@ impl<'a> Layout<'a> {
     fn new(dom: &'a DomTree, styles: &'a HashMap<NodeId, AccessibilityStyle>, width: usize) -> Self {
         Layout {
             dom, styles, width: width.max(1), lines: vec![], cur: Line::default(), space: false, blank: false,
-            heading: 0, link: None, indent: 0, marker: None, lists: vec![], pre: 0, details_open: false, items: Default::default(),
+            heading: 0, link: None, indent: 0, marker: None, lists: vec![], pre: 0, details_open: false, items: Default::default(), anchors: vec![],
         }
     }
 
@@ -72,9 +76,12 @@ impl<'a> Layout<'a> {
     }
 
     fn walk(&mut self, id: NodeId, hidden: bool) {
-        let Some((tag, text, href, open)) = self.dom.with_node(id, |n| {
+        let Some((tag, text, href, open, anchors)) = self.dom.with_node(id, |n| {
             let has = |a| n.get_attribute(a).is_some();
-            (n.as_element().map(|q| q.local.to_string()), n.text_content_of_text_node().map(str::to_string), has("href"), has("open"))
+            let tag = n.as_element().map(|q| q.local.to_string());
+            let anchors: Vec<String> = ["id", if tag.as_deref() == Some("a") { "name" } else { "" }]
+                .into_iter().filter_map(|a| n.get_attribute(a)).filter(|v| !v.is_empty()).map(str::to_string).collect();
+            (tag, n.text_content_of_text_node().map(str::to_string), has("href"), has("open"), anchors)
         }) else { return };
         if let Some(t) = text {
             if !hidden { self.text(&t) }
@@ -85,6 +92,7 @@ impl<'a> Layout<'a> {
         let style = self.styles.get(&id);
         if style.is_some_and(|s| s.display_none) { return }
         let hidden = style.and_then(|s| s.visibility_hidden).unwrap_or(hidden);
+        self.anchors.extend(anchors);
 
         // computed display wins; the tag list is only the fallback when there is no style
         let block = style.map_or_else(|| BLOCK.contains(&tag.as_str()), |s| !s.inline);
@@ -177,6 +185,7 @@ impl<'a> Layout<'a> {
         }
         let saved = self.link;
         for cell in cells {
+            self.anchors.extend(cell.anchors);
             if !self.cur.links.is_empty() {
                 if self.cur.links.len() + 2 + cell.links.len() <= self.width {
                     self.link = None;
@@ -258,6 +267,7 @@ impl<'a> Layout<'a> {
                         line.text.push_str(&l.text);
                         line.links.extend(&l.links);
                         line.bold |= l.bold;
+                        line.anchors.extend(l.anchors.iter().cloned());
                     }
                     while line.links.len() < start + w[j] { line.text.push(' '); line.links.push(None) }
                 }
@@ -313,6 +323,7 @@ impl<'a> Layout<'a> {
     }
 
     fn push(&mut self, c: char) {
+        self.cur.anchors.append(&mut self.anchors);
         if self.cur.links.is_empty() {
             self.blank_if_pending();
             let marker = self.marker.take().unwrap_or_default();
@@ -333,8 +344,9 @@ impl<'a> Layout<'a> {
         self.blank = false;
     }
 
-    fn emit(&mut self, line: Line) {
+    fn emit(&mut self, mut line: Line) {
         self.blank_if_pending();
+        line.anchors.splice(0..0, self.anchors.drain(..));
         self.lines.push(line);
     }
 

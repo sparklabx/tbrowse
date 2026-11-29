@@ -54,17 +54,16 @@ Priority: speed over beauty.
   (`globalThis._wrap(nid)`, see below). Before clicking, `scrollIntoView()`
   moves Obscura's window to the element, so things it opens (GitHub's
   collapsed "Assets" sections) are visible and load. Then
-  `process_pending_navigation()` follows a link if the click queued one
-  (`settle` does not), then `settle` and re-render. In m2 the link goes through
-  our own load instead (see "Clicks load like Open").
+  we take the navigation the click queued, if any, and run it through our own
+  load (see "Clicks load like Open"); otherwise `settle` and re-render.
 - **Early render:** on Open, a page that isn't done after 500 ms
   (like Chrome's paint holding) first shows its HTML + stylesheets laid out,
   before its scripts finish; the real page replaces it when they do. The HTML
   comes from a second GET on the same client (so a one-time link gets used up);
   each stylesheet gets 1 s or is skipped. Clicking a link in it cancels the
-  load and opens the link; other clicks are dropped (their ids aren't in the
+  load and opens the link; other clicks are ignored (their ids aren't in the
   real DOM). Back shows cached lines instead.
-- **Clicks load like Open (m2):** after the JS click, we take the queued
+- **Clicks load like Open:** after the JS click, we take the queued
   navigation and run it through tbrowse's own load, so a link click gets the
   loading line and early render like Open. All links are treated alike.
   Obscura's safety stays: page-initiated `file://` navigations are rejected and
@@ -72,13 +71,14 @@ Priority: speed over beauty.
   out, cookie Accept) get the loading line but no early render, because the
   early render's extra request is a GET and would show the wrong page.
   `target=_blank` opens in the same tab (no tabs yet).
-- **Clicking during a load (m2):** each render keeps a link → absolute URL map
-  (the early render already builds one). A link click during any load cancels
+- **Clicking during a load:** each render keeps a link → absolute URL map,
+  sent to the UI with the lines. A link click during any load cancels
   it and opens that link, like Chrome. A non-link click during a load is
   ignored with `still loading — Esc first`, because the page behind the screen
-  is being replaced. This replaces today's queueing, which runs the click
-  against the new page's DOM and hits the wrong element. `y` reads the same map.
-- **`#section` jumps (m2):** the layout records the line where each element
+  is being replaced (the engine drops a Click that still arrives, since it would
+  run against the new page's DOM and hit the wrong element). Open, Back and
+  Forward during a load cancel it and run. `y` reads the same map.
+- **`#section` jumps:** the layout records the line where each element
   with an `id` (or `<a name>`) starts. A same-page `#x` link scrolls so that
   line is at the top of the screen, with no reload. Loading a URL with `#x`
   scrolls there once shown, early render included. If the id isn't found, the
@@ -110,10 +110,11 @@ Priority: speed over beauty.
 - **Back / Forward:** the laid-out lines of the last 10 pages are cached, so
   Back is instant. The engine reloads that page in the background, then shows
   the fresh page (the cached links point into the old DOM). Each history entry
-  stores its scroll line, and Back/Forward restore it (m2; today Back resets to
-  the top). If the reloaded layout shifted, it lands on the same line number.
+  stores its scroll line, and Back/Forward restore it. If the reloaded layout
+  shifted, it lands on the same line number. Entries hold URLs, not requests: a
+  page that came from a POST reloads as a GET, with no resubmit prompt.
   A `#section` jump adds an entry with the same URL and a different line; Back
-  from it only scrolls, with no reload. Forward (m2) mirrors Back: entries are
+  from it only scrolls, with no reload. Forward mirrors Back: entries are
   pushed on Back and cleared on any new navigation.
   Not done: keeping previous pages alive (one `Page` + V8 each, like Chrome's
   back/forward cache). It would make Back exact, but tbrowse stays light on
@@ -125,46 +126,49 @@ Priority: speed over beauty.
 
 ## UX
 
-Keys marked (m2) are not built yet.
-
 | Key | Action |
 |---|---|
 | `q` / Ctrl+Q | Quit |
 | `g` | Go-to line, prefilled with the current URL |
 | `r` | Redraw from the current DOM |
 | `h` / `←` / Backspace | Back |
-| `l` / `→` | Forward (m2) |
+| `l` / `→` | Forward |
 | `j` / `↓`, `k` / `↑` | Scroll 1 line |
 | Space / PageDown, PageUp | Scroll one screen |
 | Home / End | Top / bottom |
 | Tab / Shift+Tab | Cycle links and fields |
 | Enter | Activate |
-| Esc | Cancel a load or an edit line |
-| `/`, `n` / `N` | In-page search, next / previous match (m2) |
-| `?` | Full-screen help, any key closes it (m2). The one-line help in the status bar stays |
-| `y` | Copy the selected link's URL (m2). With no link selected: `no link selected — Y copies the page URL` |
-| `Y` | Copy the page URL (m2) |
+| Esc | Cancel a load or an edit line; clear search highlights |
+| `/`, `n` / `N` | In-page search, next / previous match |
+| `?` | Full-screen help, any key closes it. The one-line help in the status bar stays |
+| `y` | Copy the selected link's URL. With no link selected: `no link selected — Y copies the page URL` |
+| `Y` | Copy the page URL |
 
-- **Mouse:** the wheel scrolls 3 lines. One click opens a link (m2; today a
-  click only selects it). On mouse-down the link turns reversed right away and
+`y` and `Y` with no page loaded show `no page`.
+
+- **Mouse:** the wheel scrolls 3 lines. One click opens a link. On mouse-down the link turns reversed right away and
   the status shows loading, so the click visibly registered. No spinner.
 - **`g` prompt:** prefilled with the current URL. Input containing `://` or
   starting with `about:` is used as typed. An existing path on disk becomes
   `file://<absolute>`. Anything else gets `https://`. `tbrowse` with no
   argument opens an empty go-to line.
-- **Edit line (m2):** shared by `g`, `/`, and later form fields. `←`/`→` move
+- **Edit line:** shared by `g`, `/`, and later form fields. `←`/`→` move
   the cursor, Ctrl+`←`/`→` move a word, Ctrl+Backspace deletes the word before
   the cursor. A word stops at URL punctuation `/ . ? & = - _ :` and space, so
   on `https://github.com/foo/bar` it removes `bar`, then `/`, then `foo`.
   Ctrl+Backspace is accepted in both forms terminals send (Backspace+Ctrl, or
   Ctrl+H/0x08). No Ctrl+W, no other readline keys. Written by hand, no crate.
 - **Status line:** `title — url  [line/total]`, `loading <url> … (Esc cancels)`,
-  `page updated — r`, error text, plus `copied <url>` (m2) and
-  `still loading — Esc first` (m2). Loading and errors stay in the status line
+  `page updated — r`, error text, plus `copied <url>` and
+  `still loading — Esc first`. Loading and errors stay in the status line
   and the old page stays on screen. Resize re-lays out to the new width.
-- **In-page search (m2):** runs on the UI thread over the laid-out lines,
-  case-insensitive, with matches in reverse video.
-- **Clipboard (m2):** OSC 52 escape, so no dependency, and it works over SSH.
+- **In-page search:** runs on the UI thread over the laid-out lines,
+  case-insensitive, with matches in reverse video. `/` opens the edit line;
+  Enter jumps to the first match at or below the top line (wrapping to the
+  start); `n` / `N` step through matches; no match shows `not found: <q>`; Esc
+  closes the edit line. Highlights clear when the next page arrives or on Esc
+  (the query stays, so `n` shows them again, like less).
+- **Clipboard:** OSC 52 via crossterm's `osc52` feature (no new crate), and it works over SSH.
   Works in kitty, WezTerm, iTerm2, Alacritty, foot, Windows Terminal, and tmux
   with `set-clipboard on`. Not in GNOME Terminal or other VTE-based terminals
   (the copy does nothing there).
@@ -182,7 +186,7 @@ Keys marked (m2) are not built yet.
 1. **Read-only (done):** load, JS, hidden check, layout, scroll, click links, back,
    `r` redraw, lazy batches. First real-site check: opening a GitHub
    release's "Assets" section shows its download links.
-2. **Navigation and UX:** clicks through the same load as Open, clicking
+2. **Navigation and UX (done):** clicks through the same load as Open, clicking
    during a load, one-click open, Forward, scroll restore, `#section` jumps,
    edit line, in-page search, `y`/`Y`, `?` help. Clicks get early render too.
 3. **Downloads** (ahead of Forms; forms aren't needed yet).

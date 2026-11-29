@@ -1,27 +1,72 @@
 //! tbrowse UI thread: keys, mouse and drawing. The engine thread does everything else.
+use crossterm::clipboard::CopyToClipboard;
 use crossterm::event::{self, Event as Term, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind};
 use crossterm::style::{Attribute, Stylize};
 use crossterm::{cursor, execute, queue, terminal};
 use obscura_dom::NodeId;
+use std::collections::HashMap;
 use std::io::{stdout, Write};
 use std::time::Duration;
+use tbrowse::edit::Edit;
 use tbrowse::engine::{Cmd, Engine, Event};
 use tbrowse::layout::Line;
+use tbrowse::search::{find, Match};
 use unicode_width::UnicodeWidthChar;
 
-const HELP: &str = "g go  Tab/Enter links  ←/Backspace back  r redraw  Esc cancel  Ctrl+Q quit";
+const HELP: &str = "g go  / find  Tab/Enter links  h/l back/forward  y copy  ? help  Esc cancel  Ctrl+Q quit";
+
+/// The full-screen `?` help; the same keys as the table in docs/design.md.
+const HELP_PAGE: &[&str] = &[
+    "tbrowse keys",
+    "",
+    "q / Ctrl+Q            Quit",
+    "g                     Go to a URL or file (starts with the current URL)",
+    "r                     Redraw from the current DOM",
+    "h / Left / Backspace  Back",
+    "l / Right             Forward",
+    "j / Down, k / Up      Scroll 1 line",
+    "Space / PageDown      Scroll one screen down",
+    "PageUp                Scroll one screen up",
+    "Home / End            Top / bottom",
+    "Tab / Shift+Tab       Select next / previous link or field",
+    "Enter                 Open the selected link",
+    "Esc                   Cancel a load, close an edit line, clear search highlights",
+    "/                     Find in the page",
+    "n / N                 Next / previous match",
+    "y                     Copy the selected link's URL",
+    "Y                     Copy the page URL",
+    "?                     This help",
+    "",
+    "Mouse: the wheel scrolls, a click opens a link, Shift+drag selects text.",
+    "",
+    "Any key closes this help.",
+];
+
+/// The bottom edit line: `g` (go to) or `/` (find).
+struct Prompt {
+    search: bool,
+    edit: Edit,
+}
 
 struct Ui {
     engine: Engine,
     lines: Vec<Line>,
+    /// Absolute URL of each link in `lines`.
+    links: HashMap<NodeId, String>,
     url: String,
     top: usize,
     focus: Option<NodeId>,
     /// The lines on screen are an early render; its link ids aren't in the real DOM.
     early: bool,
+    /// A page is loading (or a click was just sent): link clicks open by URL, other clicks wait.
+    loading: bool,
     status: String,
-    /// The "Go to" line while it is open.
-    prompt: Option<String>,
+    prompt: Option<Prompt>,
+    /// Search matches in `lines` and the one jumped to last; cleared with the next page.
+    query: String,
+    matches: Vec<Match>,
+    current: usize,
+    help: bool,
     drawn: Vec<String>,
     size: (u16, u16),
 }
@@ -30,10 +75,13 @@ fn main() -> std::io::Result<()> {
     let start = std::env::args().nth(1);
     let size = terminal::size()?;
     let engine = Engine::spawn(size.0 as usize);
-    let mut ui = Ui { engine, lines: vec![], url: String::new(), top: 0, focus: None, early: false, status: HELP.into(), prompt: None, drawn: vec![], size };
+    let mut ui = Ui {
+        engine, lines: vec![], links: HashMap::new(), url: String::new(), top: 0, focus: None, early: false, loading: false,
+        status: HELP.into(), prompt: None, query: String::new(), matches: vec![], current: 0, help: false, drawn: vec![], size,
+    };
     match start {
         Some(u) => ui.engine.send(Cmd::Open(normalize(&u))),
-        None => ui.prompt = Some(String::new()),
+        None => ui.prompt = Some(Prompt { search: false, edit: Edit::default() }),
     }
     terminal::enable_raw_mode()?;
     execute!(stdout(), terminal::EnterAlternateScreen, event::EnableMouseCapture, cursor::Hide)?;
@@ -53,6 +101,20 @@ fn normalize(input: &str) -> String {
     }
 }
 
+/// The longest tail of `s` that fits `w` cells.
+fn clip_left(s: &str, w: usize) -> String {
+    s.chars().rev().scan(0, |n, c| { *n += c.width().unwrap_or(0); (*n <= w).then_some(c) }).collect::<Vec<_>>().into_iter().rev().collect()
+}
+
+/// The longest head of `s` that fits `w` cells.
+fn clip_right(s: &str, w: usize) -> String {
+    s.chars().scan(0, |n, c| { *n += c.width().unwrap_or(0); (*n <= w).then_some(c) }).collect()
+}
+
+fn text_width(s: &str) -> usize {
+    s.chars().map(|c| c.width().unwrap_or(0)).sum()
+}
+
 impl Ui {
     fn run(&mut self) -> std::io::Result<()> {
         loop {
@@ -60,13 +122,13 @@ impl Ui {
             if event::poll(Duration::from_millis(50))? {
                 let quit = match event::read()? {
                     Term::Key(k) if k.kind != event::KeyEventKind::Release => self.key(k),
-                    Term::Mouse(m) => {
+                    Term::Mouse(m) if !self.help => {
                         match m.kind {
                             MouseEventKind::ScrollDown => self.scroll_by(3),
                             MouseEventKind::ScrollUp => self.scroll_by(-3),
                             MouseEventKind::Down(MouseButton::Left) if (m.row as usize) < self.rows() => {
                                 let link = self.lines.get(self.top + m.row as usize).and_then(|l| l.links.get(m.column as usize)).copied().flatten();
-                                if let Some(nid) = link { self.focus = Some(nid) } // select only; Enter activates
+                                if let Some(nid) = link { self.activate(nid) }
                             }
                             _ => {}
                         }
@@ -84,18 +146,31 @@ impl Ui {
             }
             while let Ok(ev) = self.engine.events.try_recv() {
                 match ev {
-                    Event::Loading(url) => self.status = format!("loading {url} … (Esc cancels)"),
-                    Event::Page { url, title, lines, early } => {
+                    Event::Loading(url) => {
+                        self.loading = true;
+                        self.status = format!("loading {url} … (Esc cancels)");
+                    }
+                    Event::Page { url, title, lines, links, early, top } => {
                         if url != self.url { self.top = 0; self.focus = None }
                         if self.early { self.focus = None }
                         self.early = early;
+                        if !early { self.loading = false }
                         self.status = if title.is_empty() { url.clone() } else { format!("{title} — {url}") };
                         self.url = url;
                         self.lines = lines;
-                        self.scroll_by(0);
+                        self.links = links;
+                        self.matches.clear();
+                        match top {
+                            Some(t) => self.set_top(t),
+                            None => self.scroll_by(0),
+                        }
                     }
+                    Event::Scroll(t) => self.set_top(t),
                     Event::Updated => self.status = "page updated — r".into(),
-                    Event::Error(e) => self.status = e,
+                    Event::Error(e) => {
+                        self.loading = false;
+                        self.status = e;
+                    }
                 }
             }
         }
@@ -105,27 +180,43 @@ impl Ui {
     fn key(&mut self, k: KeyEvent) -> bool {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         if ctrl && k.code == KeyCode::Char('q') { return true }
+        if self.help {
+            self.help = false;
+            return false;
+        }
         if let Some(p) = &mut self.prompt {
             match k.code {
                 KeyCode::Enter => {
-                    let url = normalize(p);
-                    self.prompt = None;
-                    if !url.ends_with("://") { self.engine.send(Cmd::Open(url)) }
+                    let p = self.prompt.take().unwrap();
+                    if p.search {
+                        self.search(p.edit.text);
+                    } else {
+                        let url = normalize(&p.edit.text);
+                        if !url.ends_with("://") { self.engine.send(Cmd::Open(url)) }
+                    }
                 }
                 KeyCode::Esc => self.prompt = None,
-                KeyCode::Backspace => { p.pop(); }
-                KeyCode::Char(c) => p.push(c),
-                _ => {}
+                _ => { p.edit.key(k); }
             }
             return false;
         }
         let page = self.size.1.saturating_sub(2) as isize;
         match k.code {
             KeyCode::Char('q') => return true,
-            KeyCode::Esc => self.engine.send(Cmd::Cancel),
-            KeyCode::Char('g') => self.prompt = Some(self.url.clone()),
+            KeyCode::Esc => {
+                self.matches.clear(); // the query stays, so `n` brings them back (like less)
+                self.engine.send(Cmd::Cancel);
+            }
+            KeyCode::Char('g') => self.prompt = Some(Prompt { search: false, edit: Edit::new(self.url.clone()) }),
+            KeyCode::Char('/') => self.prompt = Some(Prompt { search: true, edit: Edit::default() }),
+            KeyCode::Char('n') => self.step(1),
+            KeyCode::Char('N') => self.step(-1),
+            KeyCode::Char('?') => self.help = true,
+            KeyCode::Char('y') => self.copy_link(),
+            KeyCode::Char('Y') => self.copy_page(),
             KeyCode::Char('r') => self.engine.send(Cmd::Redraw),
             KeyCode::Left | KeyCode::Backspace | KeyCode::Char('h') => self.engine.send(Cmd::Back),
+            KeyCode::Right | KeyCode::Char('l') => self.engine.send(Cmd::Forward),
             KeyCode::Down | KeyCode::Char('j') => self.scroll_by(1),
             KeyCode::Up | KeyCode::Char('k') => self.scroll_by(-1),
             KeyCode::PageDown | KeyCode::Char(' ') => self.scroll_by(page),
@@ -134,10 +225,73 @@ impl Ui {
             KeyCode::End => self.scroll_to(self.lines.len()),
             KeyCode::Tab => self.cycle(1),
             KeyCode::BackTab => self.cycle(-1),
-            KeyCode::Enter => if let Some(nid) = self.focus { self.engine.send(Cmd::Click(nid)) },
+            KeyCode::Enter => if let Some(nid) = self.focus { self.activate(nid) },
             _ => {}
         }
         false
+    }
+
+    /// Select and open what the reader clicked (or pressed Enter on). The link shows reversed and
+    /// the status shows loading at once. During a load a link opens by URL, because the page's node ids
+    /// are about to change; anything else has to wait.
+    fn activate(&mut self, nid: NodeId) {
+        self.focus = Some(nid);
+        let href = self.links.get(&nid).cloned();
+        match (self.loading, href) {
+            (true, Some(href)) => {
+                self.status = format!("loading {href} … (Esc cancels)");
+                self.engine.send(Cmd::Open(href));
+            }
+            (true, None) => self.status = "still loading — Esc first".into(),
+            (false, href) => {
+                self.loading = true;
+                self.status = format!("loading {}… (Esc cancels)", href.map(|h| h + " ").unwrap_or_default());
+                self.engine.send(Cmd::Click(nid));
+            }
+        }
+    }
+
+    fn copy(&mut self, text: String) {
+        let _ = execute!(stdout(), CopyToClipboard::to_clipboard_from(&text));
+        self.status = format!("copied {text}");
+    }
+
+    fn copy_link(&mut self) {
+        if self.url.is_empty() { self.status = "no page".into() }
+        else if let Some(href) = self.focus.and_then(|n| self.links.get(&n)).cloned() { self.copy(href) }
+        else { self.status = "no link selected — Y copies the page URL".into() }
+    }
+
+    fn copy_page(&mut self) {
+        if self.url.is_empty() { self.status = "no page".into() } else { self.copy(self.url.clone()) }
+    }
+
+    /// Jump to the first match at or below the top line, wrapping to the start.
+    fn search(&mut self, query: String) {
+        self.query = query;
+        self.matches = find(&self.lines, &self.query);
+        self.current = self.matches.iter().position(|m| m.line >= self.top).unwrap_or(0);
+        self.show_match();
+    }
+
+    /// `n` / `N`. Matches are gone after a new page or a redraw, so search again.
+    fn step(&mut self, d: isize) {
+        if self.matches.is_empty() {
+            if !self.query.is_empty() { self.search(self.query.clone()) }
+            return;
+        }
+        self.current = (self.current as isize + d).rem_euclid(self.matches.len() as isize) as usize;
+        self.show_match();
+    }
+
+    fn show_match(&mut self) {
+        match self.matches.get(self.current) {
+            Some(m) => {
+                self.status = format!("/{}  [match {}/{}]", self.query, self.current + 1, self.matches.len());
+                self.scroll_to(m.line);
+            }
+            None => self.status = format!("not found: {}", self.query),
+        }
     }
 
     fn rows(&self) -> usize {
@@ -152,6 +306,12 @@ impl Ui {
         let top = top.min(self.lines.len().saturating_sub(self.rows()));
         if top != self.top { self.engine.send(Cmd::Scroll(top)) }
         self.top = top;
+    }
+
+    /// The engine chose the top line (restored or an anchor); tell it where that really landed.
+    fn set_top(&mut self, top: usize) {
+        self.top = top.min(self.lines.len().saturating_sub(self.rows()));
+        self.engine.send(Cmd::Scroll(self.top));
     }
 
     /// Tab/Shift+Tab through links in reading order, scrolling to the one picked.
@@ -177,7 +337,16 @@ impl Ui {
         self.drawn.resize(h, String::new());
         let mut out = stdout().lock();
         for row in 0..h {
-            let s = if row + 1 == h { self.status_line(w) } else { self.lines.get(self.top + row).map(|l| self.styled(l, w)).unwrap_or_default() };
+            let s = if self.help {
+                clip_right(HELP_PAGE.get(row).copied().unwrap_or(""), w)
+            } else if row + 1 == h {
+                self.status_line(w)
+            } else {
+                let i = self.top + row;
+                let first = self.matches.partition_point(|m| m.line < i);
+                let hits: Vec<Match> = self.matches[first..].iter().take_while(|m| m.line == i).copied().collect();
+                self.lines.get(i).map(|l| self.styled(l, w, &hits)).unwrap_or_default()
+            };
             if self.drawn[row] != s {
                 queue!(out, cursor::MoveTo(0, row as u16), terminal::Clear(terminal::ClearType::CurrentLine))?;
                 write!(out, "{s}")?;
@@ -188,35 +357,44 @@ impl Ui {
     }
 
     fn status_line(&self, w: usize) -> String {
-        let text = match &self.prompt {
-            Some(p) => format!("Go to: {p}█"),
-            None => format!("{}  [{}/{}]", self.status, (self.top + 1).min(self.lines.len()), self.lines.len()),
-        };
-        let clipped: String = text.chars().rev().scan(0, |n, c| { *n += c.width().unwrap_or(0); (*n <= w).then_some(c) }).collect::<Vec<_>>().into_iter().rev().collect();
-        format!("{}", clipped.reverse())
+        if let Some(p) = &self.prompt { return self.prompt_line(p, w) }
+        let text = format!("{}  [{}/{}]", self.status, (self.top + 1).min(self.lines.len()), self.lines.len());
+        format!("{}", clip_left(&text, w).reverse())
     }
 
-    /// One line in terminal styles: links underlined, the focused link reversed, headings bold.
-    fn styled(&self, l: &Line, w: usize) -> String {
+    /// The edit line: the label and text on the bar, the cursor cell drawn unreversed.
+    fn prompt_line(&self, p: &Prompt, w: usize) -> String {
+        let chars: Vec<char> = p.edit.text.chars().collect();
+        let before: String = (if p.search { "Find: " } else { "Go to: " }).chars().chain(chars[..p.edit.cursor].iter().copied()).collect();
+        let at = chars.get(p.edit.cursor).copied().unwrap_or(' ');
+        let after: String = chars.iter().skip(p.edit.cursor + 1).collect();
+        let before = clip_left(&before, w.saturating_sub(1));
+        let after = clip_right(&after, w.saturating_sub(text_width(&before) + at.width().unwrap_or(1)));
+        format!("{}{at}{}", before.reverse(), after.reverse())
+    }
+
+    /// One line in terminal styles: links underlined, the focused link and search matches reversed, headings bold.
+    fn styled(&self, l: &Line, w: usize, hits: &[Match]) -> String {
         let mut out = String::new();
-        let (mut col, mut seg, mut seg_link) = (0, String::new(), None);
-        let mut flush = |seg: &mut String, link: Option<NodeId>| {
+        let (mut col, mut seg, mut seg_link, mut seg_hit) = (0, String::new(), None, false);
+        let mut flush = |seg: &mut String, link: Option<NodeId>, hit: bool| {
             let mut s = std::mem::take(seg).stylize();
             if l.bold { s = s.attribute(Attribute::Bold) }
             if link.is_some() { s = s.attribute(Attribute::Underlined) }
-            if link.is_some() && link == self.focus { s = s.attribute(Attribute::Reverse) }
+            if hit || (link.is_some() && link == self.focus) { s = s.attribute(Attribute::Reverse) }
             out.push_str(&s.to_string());
         };
         for c in l.text.chars() {
             let cw = c.width().unwrap_or(0);
             if col + cw > w { break }
             let link = l.links.get(col).copied().flatten();
-            if link != seg_link && !seg.is_empty() { flush(&mut seg, seg_link) }
-            seg_link = link;
+            let hit = hits.iter().any(|m| col >= m.start && col < m.end);
+            if (link != seg_link || hit != seg_hit) && !seg.is_empty() { flush(&mut seg, seg_link, seg_hit) }
+            (seg_link, seg_hit) = (link, hit);
             seg.push(c);
             col += cw;
         }
-        if !seg.is_empty() { flush(&mut seg, seg_link) }
+        if !seg.is_empty() { flush(&mut seg, seg_link, seg_hit) }
         out
     }
 }
