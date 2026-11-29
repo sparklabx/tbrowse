@@ -19,7 +19,7 @@ Priority: speed over beauty.
 
 - **Engine:** official `obscura-browser` as a git dependency pinned to a commit,
   with the `render` feature on so we can call `page.js.accessibility_styles()`.
-  No fork, no patches, no CDP, no separate process.
+  Patched Obscura (see "Patched Obscura"), no CDP, no separate process.
 - **V8:** prebuilt static lib pulled by `deno_core` (v8 150.4.0). No source build.
 - **Threads:** a `Page` and its V8 isolate must stay on one thread.
   The engine thread owns the `Page` and does JS, the hidden check and layout.
@@ -55,10 +55,40 @@ Priority: speed over beauty.
   moves Obscura's window to the element, so things it opens (GitHub's
   collapsed "Assets" sections) are visible and load. Then
   `process_pending_navigation()` follows a link if the click queued one
-  (`settle` does not), then `settle` and re-render.
-- **Late content:** `settle` only treats pending network as activity for ~1 s,
-  so slow fetches land after we've rendered. The page's JS keeps running on the
-  engine thread between user actions. When the DOM changes, the status line
+  (`settle` does not), then `settle` and re-render. In m2 the link goes through
+  our own load instead (see "Clicks load like Open").
+- **Early render:** on Open, a page that isn't done after 500 ms
+  (like Chrome's paint holding) first shows its HTML + stylesheets laid out,
+  before its scripts finish; the real page replaces it when they do. The HTML
+  comes from a second GET on the same client (so a one-time link gets used up);
+  each stylesheet gets 1 s or is skipped. Clicking a link in it cancels the
+  load and opens the link; other clicks are dropped (their ids aren't in the
+  real DOM). Back shows cached lines instead.
+- **Clicks load like Open (m2):** after the JS click, we take the queued
+  navigation and run it through tbrowse's own load, so a link click gets the
+  loading line and early render like Open. All links are treated alike.
+  Obscura's safety stays: page-initiated `file://` navigations are rejected and
+  the referrer is sent. POST navigations (submit buttons such as Star, Sign
+  out, cookie Accept) get the loading line but no early render, because the
+  early render's extra request is a GET and would show the wrong page.
+  `target=_blank` opens in the same tab (no tabs yet).
+- **Clicking during a load (m2):** each render keeps a link → absolute URL map
+  (the early render already builds one). A link click during any load cancels
+  it and opens that link, like Chrome. A non-link click during a load is
+  ignored with `still loading — Esc first`, because the page behind the screen
+  is being replaced. This replaces today's queueing, which runs the click
+  against the new page's DOM and hits the wrong element. `y` reads the same map.
+- **`#section` jumps (m2):** the layout records the line where each element
+  with an `id` (or `<a name>`) starts. A same-page `#x` link scrolls so that
+  line is at the top of the screen, with no reload. Loading a URL with `#x`
+  scrolls there once shown, early render included. If the id isn't found, the
+  page stays at the top.
+- **Late content:** the load event isn't the end: many sites fetch and insert
+  content after it. `settle` waits for the page to go quiet, capped at 2 s
+  because some never do (animations, polling). JS still running at the cap is
+  force-stopped, so one long script can't block tbrowse. The page's JS keeps
+  running on the engine thread between user actions. When the DOM changes, the
+  status line
   shows `page updated — r`, and `r` re-renders from the current DOM (no refetch).
   No automatic redraw, so text never moves under the reader.
 - **Lazy content, in batches:** Obscura's window (viewport) is
@@ -70,16 +100,21 @@ Priority: speed over beauty.
 - **JS toggle:** dropped. Obscura (`0ecc417`) has no way to load a page without
   running its scripts: every navigation starts the JS runtime.
 - **Navigation:** the mouse is always on (Shift+drag to select text), plus
-  Tab/Shift+Tab or a mouse click to select links and fields, and Enter to
-  activate. Each cell records the id of the link or field it belongs to, so a
-  click is a lookup.
+  Tab/Shift+Tab to select links and fields, and Enter to activate. Mouse
+  clicks are covered under "UX". Each cell records the id of the link or field
+  it belongs to, so a click is a lookup.
 - **Forms:** links-style. Enter on a field opens a bottom edit line. Nothing
   runs while you type. On commit we set the value through the native value
   setter (so React-controlled inputs accept it), then fire `input` and
   `change`. One settle, one render.
-- **Back:** the laid-out lines of the last 10 pages are cached, so back is
-  instant. The engine reloads that page in the background, then shows the
-  fresh page (the cached links point into the old DOM).
+- **Back / Forward:** the laid-out lines of the last 10 pages are cached, so
+  Back is instant. The engine reloads that page in the background, then shows
+  the fresh page (the cached links point into the old DOM). Each history entry
+  stores its scroll line, and Back/Forward restore it (m2; today Back resets to
+  the top). If the reloaded layout shifted, it lands on the same line number.
+  A `#section` jump adds an entry with the same URL and a different line; Back
+  from it only scrolls, with no reload. Forward (m2) mirrors Back: entries are
+  pushed on Back and cleared on any new navigation.
   Not done: keeping previous pages alive (one `Page` + V8 each, like Chrome's
   back/forward cache). It would make Back exact, but tbrowse stays light on
   memory.
@@ -88,21 +123,70 @@ Priority: speed over beauty.
   a progress line. If the file exists, the prompt is "Overwrite? y/n". **n**
   opens an editable "Save as" line prefilled with the path, and **Esc** cancels.
 
+## UX
+
+Keys marked (m2) are not built yet.
+
+| Key | Action |
+|---|---|
+| `q` / Ctrl+Q | Quit |
+| `g` | Go-to line, prefilled with the current URL |
+| `r` | Redraw from the current DOM |
+| `h` / `←` / Backspace | Back |
+| `l` / `→` | Forward (m2) |
+| `j` / `↓`, `k` / `↑` | Scroll 1 line |
+| Space / PageDown, PageUp | Scroll one screen |
+| Home / End | Top / bottom |
+| Tab / Shift+Tab | Cycle links and fields |
+| Enter | Activate |
+| Esc | Cancel a load or an edit line |
+| `/`, `n` / `N` | In-page search, next / previous match (m2) |
+| `?` | Full-screen help, any key closes it (m2). The one-line help in the status bar stays |
+| `y` | Copy the selected link's URL (m2). With no link selected: `no link selected — Y copies the page URL` |
+| `Y` | Copy the page URL (m2) |
+
+- **Mouse:** the wheel scrolls 3 lines. One click opens a link (m2; today a
+  click only selects it). On mouse-down the link turns reversed right away and
+  the status shows loading, so the click visibly registered. No spinner.
+- **`g` prompt:** prefilled with the current URL. Input containing `://` or
+  starting with `about:` is used as typed. An existing path on disk becomes
+  `file://<absolute>`. Anything else gets `https://`. `tbrowse` with no
+  argument opens an empty go-to line.
+- **Edit line (m2):** shared by `g`, `/`, and later form fields. `←`/`→` move
+  the cursor, Ctrl+`←`/`→` move a word, Ctrl+Backspace deletes the word before
+  the cursor. A word stops at URL punctuation `/ . ? & = - _ :` and space, so
+  on `https://github.com/foo/bar` it removes `bar`, then `/`, then `foo`.
+  Ctrl+Backspace is accepted in both forms terminals send (Backspace+Ctrl, or
+  Ctrl+H/0x08). No Ctrl+W, no other readline keys. Written by hand, no crate.
+- **Status line:** `title — url  [line/total]`, `loading <url> … (Esc cancels)`,
+  `page updated — r`, error text, plus `copied <url>` (m2) and
+  `still loading — Esc first` (m2). Loading and errors stay in the status line
+  and the old page stays on screen. Resize re-lays out to the new width.
+- **In-page search (m2):** runs on the UI thread over the laid-out lines,
+  case-insensitive, with matches in reverse video.
+- **Clipboard (m2):** OSC 52 escape, so no dependency, and it works over SSH.
+  Works in kitty, WezTerm, iTerm2, Alacritty, foot, Windows Terminal, and tmux
+  with `set-clipboard on`. Not in GNOME Terminal or other VTE-based terminals
+  (the copy does nothing there).
+
 ## Testing
 
 | Level | What | Runner |
 |---|---|---|
 | Layout | HTML snippet → expected lines. Parse with `obscura-dom`, no V8. | `cargo test` |
 | Engine | Local HTML in the real engine: click → settle → assert text | `cargo nextest run` (preferred: a process per test isolates crashes and global state) |
-| Real sites | `#[ignore]` smoke tests with loose asserts. Covers GitHub releases assets (open an "Assets" section), DuckDuckGo HTML, one docs page, and google.com (bot checks may block it). | `cargo nextest run --run-ignored only` |
+| Real sites | `#[ignore]` smoke tests with loose asserts. Covers GitHub releases assets (open an "Assets" section) and the GitHub org repo link. Google and DuckDuckGo search (type a query, submit, see results; a Google bot check counts as a pass) come with Forms. | `cargo nextest run --run-ignored only` |
 
 ## Milestones
 
-1. **Read-only:** load, JS, hidden check, layout, scroll, click links, back,
+1. **Read-only (done):** load, JS, hidden check, layout, scroll, click links, back,
    `r` redraw, lazy batches. First real-site check: opening a GitHub
    release's "Assets" section shows its download links.
-2. **Forms.**
-3. **Downloads.**
+2. **Navigation and UX:** clicks through the same load as Open, clicking
+   during a load, one-click open, Forward, scroll restore, `#section` jumps,
+   edit line, in-page search, `y`/`Y`, `?` help. Clicks get early render too.
+3. **Downloads** (ahead of Forms; forms aren't needed yet).
+4. **Forms,** including the Google and DuckDuckGo real-site search tests.
 
 ## Build
 
@@ -138,7 +222,10 @@ pending. Obscura main also needs V8 on a big thread stack and
   full layout per `evaluate` call (~650 ms on GitHub), even when nothing changed.
 - Infinite scroll advances one batch at a time.
 - Pages whose JS breaks in Obscura stay broken.
-- No images (yet), no tabs.
+- No images (yet). Tabs may come later; until then `target=_blank` opens in
+  the same tab.
+- No loading spinner (nice to have).
+- Table `colspan`/`rowspan` are ignored.
 
 ## Spike findings (Nov 2026, Obscura `0ecc417`)
 
