@@ -14,8 +14,7 @@ fn wait(e: &Engine, mut want: impl FnMut(&Event) -> bool) -> Event {
     let end = Instant::now() + Duration::from_secs(20);
     loop {
         let left = end.saturating_duration_since(Instant::now());
-        let ev = e.events.recv_timeout(left).expect("timed out waiting for engine event");
-        if want(&ev) { return ev }
+        let ev = e.events.recv_timeout(left).expect("timed out waiting for engine event");        if want(&ev) { return ev }
     }
 }
 
@@ -138,6 +137,17 @@ fn failed_open_adds_no_back_entry() {
     page_text(&e); // the failed open still re-renders
     e.send(Cmd::Back);
     assert_eq!(page_text(&e), ["page a"]);
+}
+
+#[test]
+fn back_and_forward_with_nowhere_to_go_say_so() {
+    let e = Engine::spawn(80);
+    e.send(Cmd::Open(page_file("ends.html", "<p>only page</p>")));
+    page_text(&e);
+    e.send(Cmd::Back);
+    assert!(matches!(wait(&e, |ev| matches!(ev, Event::Error(_))), Event::Error(s) if s == "no earlier page"));
+    e.send(Cmd::Forward);
+    assert!(matches!(wait(&e, |ev| matches!(ev, Event::Error(_))), Event::Error(s) if s == "no later page"));
 }
 
 /// A 30-line page with a link to `b.html` at the end and a `#end` target in the middle.
@@ -268,4 +278,349 @@ fn open_with_a_fragment_lands_on_the_anchor() {
         Event::Page { top, .. } => assert_eq!(top, Some(0)),
         _ => unreachable!(),
     }
+}
+
+// ---- downloads: a raw HTTP server on 127.0.0.1 (Obscura blocks private addresses unless told not to)
+
+/// Routes that take over from `serve`'s own from now on: a URL that changes what it serves.
+static SWAPPED: std::sync::Mutex<Vec<(&'static str, Resp)>> = std::sync::Mutex::new(Vec::new());
+
+#[derive(Clone)]
+struct Resp {
+    status: &'static str,
+    headers: Vec<(&'static str, String)>,
+    body: Vec<u8>,
+    /// Send only this many body bytes, then hold the connection open.
+    stall_after: Option<usize>,
+}
+
+fn resp(headers: &[(&'static str, &str)], body: impl Into<Vec<u8>>) -> Resp {
+    Resp { status: "200 OK", headers: headers.iter().map(|(k, v)| (*k, v.to_string())).collect(), body: body.into(), stall_after: None }
+}
+
+/// Serves `routes` by request path (404 otherwise) until the test process exits.
+fn serve(routes: Vec<(&'static str, Resp)>) -> String {
+    use std::io::{Read, Write};
+    std::env::set_var("OBSCURA_ALLOW_PRIVATE_NETWORK", "1");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let routes = std::sync::Arc::new(routes);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let routes = routes.clone();
+            std::thread::spawn(move || {
+                let mut stream = stream.unwrap();
+                let mut req = vec![];
+                let mut buf = [0u8; 1024];
+                while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match stream.read(&mut buf) {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => req.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let line = String::from_utf8_lossy(&req).lines().next().unwrap_or("").to_string();
+                let path = line.split(' ').nth(1).unwrap_or("/").to_string();
+                let swapped = SWAPPED.lock().unwrap().iter().find(|(p, _)| *p == path).map(|(_, r)| r.clone());
+                let Some(r) = swapped.or_else(|| routes.iter().find(|(p, _)| *p == path).map(|(_, r)| r.clone())) else {
+                    let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    return;
+                };
+                let mut head = format!("HTTP/1.1 {}\r\nConnection: close\r\n", r.status);
+                for (k, v) in &r.headers { head += &format!("{k}: {v}\r\n") }
+                if !r.headers.iter().any(|(k, _)| *k == "Content-Length") { head += &format!("Content-Length: {}\r\n", r.body.len()) }
+                let n = r.stall_after.unwrap_or(r.body.len());
+                let _ = stream.write_all(format!("{head}\r\n").as_bytes());
+                let _ = stream.write_all(&r.body[..n]);
+                let _ = stream.flush();
+                if r.stall_after.is_some() { std::thread::sleep(Duration::from_secs(120)) }
+            });
+        }
+    });
+    base
+}
+
+/// A fresh empty directory as the current one (each nextest test is its own process).
+fn workdir(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("tbrowse-dl-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::env::set_current_dir(&dir).unwrap();
+    dir
+}
+
+fn files(dir: &std::path::Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    v.sort();
+    v
+}
+
+/// Wait for the "Save as" question and answer it with `to`; returns the prefilled path.
+fn save_as(e: &Engine, to: &str) -> String {
+    let Event::SaveAs(prefill) = wait(e, |ev| matches!(ev, Event::SaveAs(_))) else { unreachable!() };
+    e.send(Cmd::Save { path: to.into(), overwrite: false });
+    prefill
+}
+
+fn bytes(n: usize) -> Vec<u8> {
+    (0..n).map(|i| (i * 7 % 251) as u8).collect()
+}
+
+const ATTACHMENT: &str = "attachment; filename=\"f.bin\"";
+
+#[test]
+fn attachment_via_open_is_saved_and_leaves_the_page_and_history() {
+    let dir = workdir("open");
+    let body = bytes(300_000);
+    let base = serve(vec![("/get", resp(&[("Content-Disposition", ATTACHMENT), ("Content-Type", "application/octet-stream")], body.clone()))]);
+    let (a, b) = (page_file("da.html", "<p>page a</p>"), page_file("db.html", "<p>page b</p>"));
+    let e = Engine::spawn(80);
+    e.send(Cmd::Open(a));
+    page_text(&e);
+    e.send(Cmd::Open(b));
+    page_text(&e);
+    e.send(Cmd::Open(format!("{base}/get")));
+    let mut log = vec![];
+    wait(&e, |ev| {
+        match ev {
+            Event::Page { lines, .. } => assert_eq!(lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["page b"]),
+            Event::SaveAs(_) => e.send(Cmd::Save { path: "f.bin".into(), overwrite: false }),
+            other => log.push(format!("{other:?}")),
+        }
+        matches!(ev, Event::Saved(_))
+    });
+    assert!(!log.iter().any(|s| s.starts_with("Error")), "{log:?}");
+    assert!(log.iter().any(|s| s.starts_with("Downloading")), "{log:?}");
+    assert!(log.last().unwrap().contains("saved f.bin (293.0 KB)"), "{log:?}");
+    assert_eq!(std::fs::read(dir.join("f.bin")).unwrap(), body);
+    assert_eq!(files(&dir), ["f.bin"]);
+    e.send(Cmd::Back);
+    assert_eq!(page_text(&e), ["page a"]); // the download was no history entry
+}
+
+#[test]
+fn a_file_type_without_disposition_is_named_by_the_url() {
+    let dir = workdir("zip");
+    let base = serve(vec![("/files/my%20archive.zip", resp(&[("Content-Type", "application/zip")], b"PK-bytes".to_vec()))]);
+    let e = Engine::spawn(80);
+    e.send(Cmd::Open(format!("{base}/files/my%20archive.zip")));
+    save_as(&e, "my archive.zip");
+    wait(&e, |ev| matches!(ev, Event::Saved(s) if s == "saved my archive.zip (8 B)"));
+    assert_eq!(std::fs::read(dir.join("my archive.zip")).unwrap(), b"PK-bytes");
+}
+
+#[test]
+fn a_redirect_to_an_attachment_is_saved_under_the_final_name() {
+    let dir = workdir("redirect");
+    let mut redirect = resp(&[], vec![]);
+    redirect.status = "302 Found";
+    redirect.headers.push(("Location", "/final".into()));
+    let base = serve(vec![
+        ("/start", redirect),
+        ("/final", resp(&[("Content-Disposition", "attachment; filename*=UTF-8''r%C3%A9sum%C3%A9.pdf"), ("Content-Type", "application/pdf")], b"%PDF".to_vec())),
+    ]);
+    let e = Engine::spawn(80);
+    e.send(Cmd::Open(format!("{base}/start")));
+    assert!(save_as(&e, "résumé.pdf").ends_with("résumé.pdf"));
+    wait(&e, |ev| matches!(ev, Event::Saved(_)));
+    assert_eq!(std::fs::read(dir.join("résumé.pdf")).unwrap(), b"%PDF");
+}
+
+#[test]
+fn back_to_a_url_that_now_serves_a_file_saves_it_and_stays() {
+    let dir = workdir("back");
+    let base = serve(vec![
+        ("/a", resp(&[("Content-Type", "text/html")], "<p>page a</p>")),
+        ("/b", resp(&[("Content-Type", "text/html")], r#"<p>page b</p><p><a href="/c">c</a></p>"#)),
+        ("/c", resp(&[("Content-Type", "text/html")], "<p>page c</p>")),
+    ]);
+    let e = Engine::spawn(80);
+    e.send(Cmd::Open(format!("{base}/a")));
+    page_text(&e);
+    e.send(Cmd::Open(format!("{base}/b")));
+    page_text(&e);
+    SWAPPED.lock().unwrap().push(("/a", resp(&[("Content-Disposition", ATTACHMENT)], b"now a file".to_vec())));
+    e.send(Cmd::Back);
+    save_as(&e, "f.bin");
+    wait(&e, |ev| matches!(ev, Event::Saved(_)));
+    assert_eq!(std::fs::read(dir.join("f.bin")).unwrap(), b"now a file");
+    let lines = page_lines(&e);
+    assert_eq!(lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["page b", "", "c"]); // the page we left
+    e.send(Cmd::Click(link_to(&lines, "c"))); // its links still match the DOM
+    assert_eq!(page_text(&e), ["page c"]);
+    e.send(Cmd::Back);
+    assert_eq!(page_text(&e)[0], "page b");
+    e.send(Cmd::Back); // `a` is still in history: it downloads again and finds f.bin
+    save_as(&e, "f.bin");
+    wait(&e, |ev| matches!(ev, Event::Exists(_)));
+    e.send(Cmd::Cancel);
+}
+
+fn download_site() -> String {
+    serve(vec![
+        ("/", resp(&[("Content-Type", "text/html")], r#"<p><a href="/dl.bin">get</a></p><p><a href="/other">other</a></p>"#)),
+        ("/other", resp(&[("Content-Type", "text/html")], "<p>other page</p>")),
+        ("/dl.bin", resp(&[("Content-Type", "application/octet-stream")], b"clicked".to_vec())),
+    ])
+}
+
+#[test]
+fn a_clicked_link_to_a_file_is_saved_and_the_old_page_keeps_working() {
+    let dir = workdir("click");
+    let base = download_site();
+    let e = Engine::spawn(80);
+    e.send(Cmd::Open(format!("{base}/")));
+    let lines = page_lines(&e);
+    e.send(Cmd::Click(link_to(&lines, "get")));
+    save_as(&e, "dl.bin");
+    wait(&e, |ev| matches!(ev, Event::Saved(_)));
+    assert_eq!(std::fs::read(dir.join("dl.bin")).unwrap(), b"clicked");
+    e.send(Cmd::Click(link_to(&lines, "other")));
+    assert_eq!(page_text(&e), ["other page"]);
+}
+
+#[test]
+fn back_after_a_download_and_another_page_returns_to_the_page_with_the_link() {
+    workdir("click-back");
+    let base = download_site();
+    let e = Engine::spawn(80);
+    e.send(Cmd::Open(format!("{base}/")));
+    let lines = page_lines(&e);
+    e.send(Cmd::Click(link_to(&lines, "get")));
+    save_as(&e, "dl.bin");
+    wait(&e, |ev| matches!(ev, Event::Saved(_)));
+    e.send(Cmd::Redraw); // like `r`, a scroll batch or a JS update re-rendering the page we stayed on
+    page_text(&e);
+    e.send(Cmd::Open(format!("{base}/other")));
+    assert_eq!(page_text(&e), ["other page"]);
+    e.send(Cmd::Back);
+    let Event::Page { url, .. } = wait(&e, |ev| matches!(ev, Event::Page { .. })) else { unreachable!() };
+    assert_eq!(url, format!("{base}/"));
+}
+
+#[test]
+fn text_and_untyped_responses_are_pages_not_files() {
+    let dir = workdir("pages");
+    let base = serve(vec![
+        ("/plain", resp(&[("Content-Type", "text/plain")], "just words")),
+        ("/untyped", resp(&[], "<p>untyped page</p>")),
+    ]);
+    let e = Engine::spawn(80);
+    e.send(Cmd::Open(format!("{base}/plain")));
+    assert!(page_text(&e).iter().any(|l| l.contains("just words")));
+    e.send(Cmd::Open(format!("{base}/untyped")));
+    assert_eq!(page_text(&e), ["untyped page"]);
+    assert!(files(&dir).is_empty(), "{:?}", files(&dir));
+}
+
+fn attachment_site() -> String {
+    serve(vec![("/get", resp(&[("Content-Disposition", ATTACHMENT)], b"new".to_vec()))])
+}
+
+#[test]
+fn an_existing_file_is_replaced_only_when_told_to() {
+    let dir = workdir("exists");
+    std::fs::write(dir.join("f.bin"), "old").unwrap();
+    let base = attachment_site();
+    let e = Engine::spawn(80);
+    e.send(Cmd::Open(format!("{base}/get")));
+    save_as(&e, "f.bin");
+    wait(&e, |ev| matches!(ev, Event::Exists(p) if p.ends_with("f.bin")));
+    e.send(Cmd::Save { path: "f.bin".into(), overwrite: true });
+    wait(&e, |ev| matches!(ev, Event::Saved(_)));
+    assert_eq!(std::fs::read(dir.join("f.bin")).unwrap(), b"new");
+    assert_eq!(files(&dir), ["f.bin"]);
+}
+
+#[test]
+fn cancelling_the_overwrite_question_keeps_the_old_file() {
+    let dir = workdir("exists-cancel");
+    std::fs::write(dir.join("f.bin"), "old").unwrap();
+    let base = attachment_site();
+    let e = Engine::spawn(80);
+    e.send(Cmd::Open(format!("{base}/get")));
+    save_as(&e, "f.bin");
+    wait(&e, |ev| matches!(ev, Event::Exists(_)));
+    e.send(Cmd::Cancel);
+    wait(&e, page_event);
+    assert_eq!(std::fs::read(dir.join("f.bin")).unwrap(), b"old");
+    assert_eq!(files(&dir), ["f.bin"]);
+}
+
+#[test]
+fn save_as_is_prefilled_with_an_absolute_path_and_esc_writes_nothing() {
+    let dir = workdir("ask-cancel");
+    let base = attachment_site();
+    let (a, b) = (page_file("sa.html", "<p>old page</p>"), base.clone());
+    let e = Engine::spawn(80);
+    e.send(Cmd::Open(a));
+    page_text(&e);
+    e.send(Cmd::Open(format!("{b}/get")));
+    let Event::SaveAs(prefill) = wait(&e, |ev| matches!(ev, Event::SaveAs(_))) else { unreachable!() };
+    assert!(prefill.starts_with(['/', '~']) || prefill.contains(":\\"), "{prefill}");
+    assert!(prefill.ends_with("f.bin"), "{prefill}");
+    e.send(Cmd::Cancel);
+    wait(&e, page_event);
+    assert!(files(&dir).is_empty(), "{:?}", files(&dir));
+    e.send(Cmd::Redraw); // the old page stays
+    assert_eq!(page_lines(&e).iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["old page"]);
+}
+
+#[test]
+fn save_as_saves_under_the_chosen_name() {
+    let dir = workdir("ask-name");
+    let base = attachment_site();
+    let e = Engine::spawn(80);
+    e.send(Cmd::Open(format!("{base}/get")));
+    save_as(&e, "chosen.bin");
+    wait(&e, |ev| matches!(ev, Event::Saved(_)));
+    assert_eq!(files(&dir), ["chosen.bin"]);
+}
+
+#[test]
+#[ignore = "slow: waits past Obscura's 30 s request timeout"]
+fn a_save_as_answered_after_30_seconds_still_saves() {
+    let dir = workdir("slow-answer");
+    let base = attachment_site();
+    let e = Engine::spawn(80);
+    e.send(Cmd::Open(format!("{base}/get")));
+    wait(&e, |ev| matches!(ev, Event::SaveAs(_)));
+    std::thread::sleep(Duration::from_secs(31));
+    e.send(Cmd::Save { path: "late.bin".into(), overwrite: false });
+    wait(&e, |ev| matches!(ev, Event::Saved(_)));
+    assert_eq!(files(&dir), ["late.bin"]);
+}
+
+#[test]
+fn save_as_asks_again_when_the_new_name_exists_too() {
+    let dir = workdir("save-as");
+    std::fs::write(dir.join("f.bin"), "old").unwrap();
+    std::fs::write(dir.join("g.bin"), "also old").unwrap();
+    let base = attachment_site();
+    let e = Engine::spawn(80);
+    e.send(Cmd::Open(format!("{base}/get")));
+    save_as(&e, "f.bin");
+    wait(&e, |ev| matches!(ev, Event::Exists(p) if p.ends_with("f.bin")));
+    e.send(Cmd::Save { path: "g.bin".into(), overwrite: false });
+    wait(&e, |ev| matches!(ev, Event::Exists(p) if p.ends_with("g.bin")));
+    e.send(Cmd::Save { path: "h.bin".into(), overwrite: false });
+    wait(&e, |ev| matches!(ev, Event::Saved(_)));
+    assert_eq!(files(&dir), ["f.bin", "g.bin", "h.bin"]);
+    assert_eq!(std::fs::read(dir.join("h.bin")).unwrap(), b"new");
+    assert_eq!(std::fs::read(dir.join("f.bin")).unwrap(), b"old");
+}
+
+#[test]
+fn cancel_mid_download_leaves_no_part_file() {
+    let dir = workdir("stall");
+    let mut r = resp(&[("Content-Disposition", ATTACHMENT)], bytes(1_000_000));
+    r.stall_after = Some(100_000);
+    let base = serve(vec![("/get", r)]);
+    let e = Engine::spawn(80);
+    e.send(Cmd::Open(format!("{base}/get")));
+    save_as(&e, "f.bin");
+    wait(&e, |ev| matches!(ev, Event::Downloading(_)));
+    assert_eq!(files(&dir), ["f.bin.part"]);
+    e.send(Cmd::Cancel);
+    wait(&e, page_event);
+    assert!(files(&dir).is_empty(), "{:?}", files(&dir));
 }

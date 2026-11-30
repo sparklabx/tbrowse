@@ -1,4 +1,5 @@
 //! Engine thread: owns the Obscura `Page` (DOM, V8, network) and sends laid-out lines to the UI.
+use crate::download::{self, file_name, is_download, Taken};
 use crate::layout::{layout, Line};
 use obscura_browser::page::PendingNavigationOutcome;
 use obscura_browser::{BrowserContext, Page, WaitUntil};
@@ -28,8 +29,11 @@ pub enum Cmd {
     Resize(usize),
     /// The UI's top visible line, for lazy batches.
     Scroll(usize),
-    /// Abort the running load (Esc).
+    /// Abort the running load or download (Esc).
     Cancel,
+    /// The answer to `Event::SaveAs` or `Event::Exists`: save here (a leading `~` is the home dir),
+    /// replacing what's there if `overwrite`.
+    Save { path: String, overwrite: bool },
 }
 
 #[derive(Debug)]
@@ -44,6 +48,15 @@ pub enum Event {
     /// The DOM changed since the last `Page`; `Redraw` shows it.
     Updated,
     Error(String),
+    /// A download's status line, at most ~10 a second.
+    Downloading(String),
+    /// A download finished; the status line says so.
+    Saved(String),
+    /// A download starts: the path to prefill "Save as" with (absolute, home as `~`); waiting for
+    /// `Cmd::Save` or `Cmd::Cancel`.
+    SaveAs(String),
+    /// The download's file exists; waiting for `Cmd::Save` or `Cmd::Cancel`.
+    Exists(String),
 }
 
 pub struct Engine {
@@ -75,6 +88,7 @@ impl Engine {
 }
 
 /// A page in the history: URLs only (a POST page reloads as a GET), plus what's needed to show it at once.
+#[derive(Clone)]
 struct Entry {
     url: String,
     /// Only the newest CACHED_PAGES keep their lines (and the link map that goes with them).
@@ -114,6 +128,10 @@ struct State {
     batch_px: f64,
     batch_top: f64,
     doc_height: f64,
+    /// Document responses the page's HTTP client handed over as files (see `run`).
+    taken: UnboundedReceiver<Taken>,
+    /// The last load ended in a download: the old page stays as it is.
+    downloaded: bool,
 }
 
 async fn run(cmds: UnboundedReceiver<Cmd>, tx: mpsc::Sender<Event>, width: usize) {
@@ -131,9 +149,17 @@ async fn run(cmds: UnboundedReceiver<Cmd>, tx: mpsc::Sender<Event>, width: usize
     page.add_preload_script("(()=>{const m=new WeakMap(),dp=Object.defineProperty;dp(Event.prototype,'currentTarget',{configurable:true,get(){return m.get(this)??null},set(v){m.set(this,v)}});Object.defineProperty=function(o,k,d){if(k==='currentTarget'&&o instanceof Event&&d&&d.get&&!d.set)d={...d,set(){}};return dp.call(this,o,k,d)}})()");
     let batch_px = std::env::var("TBROWSE_BATCH_PX").ok().and_then(|v| v.parse().ok()).unwrap_or(4000.0);
     page.set_viewport((1280.0, batch_px as f32));
+    // Obscura decides nothing: files are told apart here, and the body stays unread for `download`.
+    let (taken_tx, taken) = unbounded_channel();
+    *page.http_client.document_hook.write().unwrap() = Some(Box::new(move |url, headers, resp| {
+        if !is_download(headers) { return Some(resp) }
+        let _ = taken_tx.send(Taken { name: file_name(headers, url), resp });
+        None
+    }));
     let mut s = State {
         page, cmds, queued: VecDeque::new(), tx, width, url: String::new(), lines: vec![], links: HashMap::new(), top: 0,
         back: vec![], forward: vec![], early_shown: false, generation: 0, snapshot: vec![], updated_sent: false, batch_px, batch_top: 0.0, doc_height: 0.0,
+        taken, downloaded: false,
     };
     let mut idle = false;
     loop {
@@ -272,8 +298,14 @@ impl State {
         match cmd {
             Cmd::Open(url) => self.navigate(url, None).await,
             Cmd::Click(nid) => self.click(nid).await,
-            Cmd::Back => if let Some(e) = self.back.pop() { self.travel(e, true).await },
-            Cmd::Forward => if let Some(e) = self.forward.pop() { self.travel(e, false).await },
+            Cmd::Back => match self.back.pop() {
+                Some(e) => self.travel(e, true).await,
+                None => self.send(Event::Error("no earlier page".into())),
+            },
+            Cmd::Forward => match self.forward.pop() {
+                Some(e) => self.travel(e, false).await,
+                None => self.send(Event::Error("no later page".into())),
+            },
             Cmd::Redraw => self.render(Top::Keep),
             Cmd::Resize(w) => {
                 self.width = w;
@@ -283,7 +315,7 @@ impl State {
                 self.top = top;
                 self.scroll(top);
             }
-            Cmd::Cancel => {}
+            Cmd::Cancel | Cmd::Save { .. } => {}
         }
     }
 
@@ -297,15 +329,16 @@ impl State {
             self.remember(prev);
             self.forward.clear();
         }
-        if self.nav_queued() { return } // cancelled for another page: don't show this one's debris
+        if self.nav_queued() || self.downloaded { return } // cancelled for another page: don't show this one's debris
         self.render(if ok && !self.early_shown { Top::Fragment(url) } else { Top::Keep });
     }
 
     /// Back (`back`) or Forward to `to`; the page we leave goes on the opposite stack.
     async fn travel(&mut self, to: Entry, back: bool) {
         let here = self.here();
+        let target = to.clone();
         let other = if back { &mut self.forward } else { &mut self.back };
-        if keep(&here) { other.push(here) }
+        if keep(&here) { other.push(here.clone()) }
         trim(&mut self.back);
         trim(&mut self.forward);
         self.top = to.top;
@@ -323,6 +356,15 @@ impl State {
             self.send_page(Some(to.top));
         }
         let ok = self.load(&to.url, false, None).await;
+        if self.downloaded {
+            // the entry now serves a file: like Chrome, stay on the page we left with history as it was
+            if keep(&here) { (if back { &mut self.forward } else { &mut self.back }).pop(); }
+            (if back { &mut self.back } else { &mut self.forward }).push(target);
+            (self.url, self.top) = (here.url, here.top);
+            (self.lines, self.links) = here.shown.unwrap_or_default();
+            if !self.nav_queued() { self.send_page(Some(self.top)) }
+            return;
+        }
         if self.nav_queued() { return }
         self.render(if ok && !cached { Top::At(to.top) } else { Top::Keep });
     }
@@ -337,9 +379,11 @@ impl State {
     async fn load(&mut self, url: &str, early: bool, from_doc: Option<(String, String)>) -> bool {
         self.send(Event::Loading(url.to_string()));
         self.batch_top = 0.0;
+        self.downloaded = false;
+        while self.taken.try_recv().is_ok() {} // a previous download's second request
         let start = tokio::time::Instant::now();
         let mut shown = false;
-        let (page, tx, width, batch_px) = (&mut self.page, &self.tx, self.width, self.batch_px);
+        let (page, tx, width, batch_px, taken) = (&mut self.page, &self.tx, self.width, self.batch_px, &mut self.taken);
         // the same client as the navigation, so cookies match; documents aren't cached, so this is a second GET
         // shortcut: a one-time link (login, email confirm) gets used up by this second GET, upgrade if that bites
         // (real fix: an Obscura hook handing over the navigation's own HTML)
@@ -352,6 +396,11 @@ impl State {
                 }
                 settle(page).await;
                 Ok::<_, obscura_browser::page::PageError>(())
+            };
+            // the hook sends before the fetch fails, so a failed navigation may have a file waiting
+            let done = |r: Result<(), obscura_browser::page::PageError>, taken: &mut UnboundedReceiver<Taken>| match taken.try_recv() {
+                Ok(file) => Ok(Some(file)),
+                Err(_) => r.map(|()| None),
             };
             tokio::pin!(nav);
             let html = async {
@@ -367,7 +416,10 @@ impl State {
                 Some((resp.url, title, lines, hrefs))
             };
             tokio::select! {
-                r = &mut nav => return r,
+                biased;
+                // the early render's request reaches the hook too; whichever stream comes first wins
+                Some(t) = taken.recv() => return Ok(Some(t)),
+                r = &mut nav => return done(r, taken),
                 Some((final_url, title, lines, hrefs)) = html => {
                     let top = Some(anchor_line(&lines, url));
                     let _ = tx.send(Event::Page { url: final_url.to_string(), title, lines, links: hrefs, early: true, top });
@@ -375,12 +427,66 @@ impl State {
                     shown = true;
                 }
             }
-            nav.await
+            done(nav.await, taken)
         }).await;
         self.early_shown = shown;
         self.page.cancel_v8_termination();
-        if let Some(Err(e)) = &r { self.send(Event::Error(format!("{url}: {e}"))) }
-        matches!(r, Some(Ok(())))
+        match r {
+            Some(Ok(Some(file))) => {
+                self.downloaded = true;
+                self.download(file).await;
+                false
+            }
+            Some(Err(e)) => {
+                self.send(Event::Error(format!("{url}: {e}")));
+                false
+            }
+            r => matches!(r, Some(Ok(None))),
+        }
+    }
+
+    /// Save a file the hook took, like a load: Esc, Open, Back and Forward cancel it. The old page stays.
+    async fn download(&mut self, file: Taken) {
+        while self.taken.try_recv().is_ok() {} // the other request for the same file
+        let home = std::env::home_dir();
+        let home = home.as_deref();
+        let cwd = std::env::current_dir().unwrap_or_default();
+        self.send(Event::SaveAs(download::tilde(&cwd.join(&file.name), home)));
+        let Some((to, mut overwrite)) = self.ask_save().await else { return self.send_page(None) };
+        let mut path = download::untilde(&to, home);
+        while path.exists() && !overwrite {
+            self.send(Event::Exists(download::tilde(&path, home)));
+            let Some((to, o)) = self.ask_save().await else { return self.send_page(None) };
+            (path, overwrite) = (download::untilde(&to, home), o);
+        }
+        let name = download::tilde(&path, home);
+        let tx = &self.tx;
+        let r = cancellable(&mut self.cmds, &mut self.queued, download::save(file.resp, &path, |done, total| {
+            let _ = tx.send(Event::Downloading(download::progress(&name, done, total)));
+        })).await;
+        self.send_page(None); // ends the UI's loading state; the status below replaces its page title
+        match r {
+            Some(Ok(n)) => self.send(Event::Saved(download::saved(&name, n))),
+            Some(Err(e)) => self.send(Event::Error(format!("{name}: {e}"))),
+            None => {}
+        }
+    }
+
+    /// Wait for the answer to `Event::SaveAs` or `Event::Exists`; `None` if Esc, Open, Back or Forward cancelled the download.
+    /// Same rules as `cancellable` for the other commands.
+    async fn ask_save(&mut self) -> Option<(String, bool)> {
+        loop {
+            match self.cmds.recv().await? {
+                Cmd::Save { path, overwrite } => return Some((path, overwrite)),
+                Cmd::Cancel => return None,
+                Cmd::Click(_) => {}
+                c @ (Cmd::Open(_) | Cmd::Back | Cmd::Forward) => {
+                    self.queued.push_back(c);
+                    return None;
+                }
+                c => self.queued.push_back(c),
+            }
+        }
     }
 
     async fn click(&mut self, nid: NodeId) {

@@ -42,9 +42,10 @@ const HELP_PAGE: &[&str] = &[
     "Any key closes this help.",
 ];
 
-/// The bottom edit line: `g` (go to) or `/` (find).
+/// The bottom edit line: `g` (go to), `/` (find), or Save as (every download asks first, and again when the reader said n to an overwrite).
 struct Prompt {
     search: bool,
+    save: bool,
     edit: Edit,
 }
 
@@ -62,6 +63,8 @@ struct Ui {
     loading: bool,
     status: String,
     prompt: Option<Prompt>,
+    /// The file a download would replace, while the reader answers "Overwrite? y/n".
+    exists: Option<String>,
     /// Search matches in `lines` and the one jumped to last; cleared with the next page.
     query: String,
     matches: Vec<Match>,
@@ -77,11 +80,11 @@ fn main() -> std::io::Result<()> {
     let engine = Engine::spawn(size.0 as usize);
     let mut ui = Ui {
         engine, lines: vec![], links: HashMap::new(), url: String::new(), top: 0, focus: None, early: false, loading: false,
-        status: HELP.into(), prompt: None, query: String::new(), matches: vec![], current: 0, help: false, drawn: vec![], size,
+        status: HELP.into(), prompt: None, exists: None, query: String::new(), matches: vec![], current: 0, help: false, drawn: vec![], size,
     };
     match start {
         Some(u) => ui.engine.send(Cmd::Open(normalize(&u))),
-        None => ui.prompt = Some(Prompt { search: false, edit: Edit::default() }),
+        None => ui.prompt = Some(Prompt { search: false, save: false, edit: Edit::default() }),
     }
     terminal::enable_raw_mode()?;
     execute!(stdout(), terminal::EnterAlternateScreen, event::EnableMouseCapture, cursor::Hide)?;
@@ -148,6 +151,8 @@ impl Ui {
                 match ev {
                     Event::Loading(url) => {
                         self.loading = true;
+                        self.exists = None;
+                        if self.prompt.as_ref().is_some_and(|p| p.save) { self.prompt = None }
                         self.status = format!("loading {url} … (Esc cancels)");
                     }
                     Event::Page { url, title, lines, links, early, top } => {
@@ -171,6 +176,16 @@ impl Ui {
                         self.loading = false;
                         self.status = e;
                     }
+                    Event::Downloading(s) => self.status = s,
+                    Event::Saved(s) => {
+                        self.loading = false;
+                        self.status = s;
+                    }
+                    Event::SaveAs(path) => self.prompt = Some(Prompt { search: false, save: true, edit: Edit::new(path) }),
+                    Event::Exists(path) => {
+                        self.status = format!("{path} exists. Overwrite? y/n");
+                        self.exists = Some(path);
+                    }
                 }
             }
         }
@@ -184,18 +199,42 @@ impl Ui {
             self.help = false;
             return false;
         }
+        if let Some(path) = self.exists.clone() {
+            match k.code {
+                KeyCode::Char('y') => {
+                    self.exists = None;
+                    self.engine.send(Cmd::Save { path, overwrite: true });
+                }
+                KeyCode::Char('n') => {
+                    self.exists = None;
+                    self.prompt = Some(Prompt { search: false, save: true, edit: Edit::new(path) });
+                }
+                KeyCode::Esc => {
+                    self.exists = None;
+                    self.engine.send(Cmd::Cancel);
+                }
+                _ => {}
+            }
+            return false;
+        }
         if let Some(p) = &mut self.prompt {
             match k.code {
                 KeyCode::Enter => {
                     let p = self.prompt.take().unwrap();
-                    if p.search {
+                    if p.save {
+                        self.engine.send(Cmd::Save { path: p.edit.text, overwrite: false });
+                    } else if p.search {
                         self.search(p.edit.text);
                     } else {
                         let url = normalize(&p.edit.text);
                         if !url.ends_with("://") { self.engine.send(Cmd::Open(url)) }
                     }
                 }
-                KeyCode::Esc => self.prompt = None,
+                KeyCode::Esc => {
+                    // the engine is waiting for a Save as answer
+                    if p.save { self.engine.send(Cmd::Cancel) }
+                    self.prompt = None;
+                }
                 _ => { p.edit.key(k); }
             }
             return false;
@@ -207,8 +246,8 @@ impl Ui {
                 self.matches.clear(); // the query stays, so `n` brings them back (like less)
                 self.engine.send(Cmd::Cancel);
             }
-            KeyCode::Char('g') => self.prompt = Some(Prompt { search: false, edit: Edit::new(self.url.clone()) }),
-            KeyCode::Char('/') => self.prompt = Some(Prompt { search: true, edit: Edit::default() }),
+            KeyCode::Char('g') => self.prompt = Some(Prompt { search: false, save: false, edit: Edit::new(self.url.clone()) }),
+            KeyCode::Char('/') => self.prompt = Some(Prompt { search: true, save: false, edit: Edit::default() }),
             KeyCode::Char('n') => self.step(1),
             KeyCode::Char('N') => self.step(-1),
             KeyCode::Char('?') => self.help = true,
@@ -365,7 +404,7 @@ impl Ui {
     /// The edit line: the label and text on the bar, the cursor cell drawn unreversed.
     fn prompt_line(&self, p: &Prompt, w: usize) -> String {
         let chars: Vec<char> = p.edit.text.chars().collect();
-        let before: String = (if p.search { "Find: " } else { "Go to: " }).chars().chain(chars[..p.edit.cursor].iter().copied()).collect();
+        let before: String = (if p.search { "Find: " } else if p.save { "Save as: " } else { "Go to: " }).chars().chain(chars[..p.edit.cursor].iter().copied()).collect();
         let at = chars.get(p.edit.cursor).copied().unwrap_or(' ');
         let after: String = chars.iter().skip(p.edit.cursor + 1).collect();
         let before = clip_left(&before, w.saturating_sub(1));

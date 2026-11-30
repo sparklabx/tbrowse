@@ -115,14 +115,39 @@ Priority: speed over beauty.
   page that came from a POST reloads as a GET, with no resubmit prompt.
   A `#section` jump adds an entry with the same URL and a different line; Back
   from it only scrolls, with no reload. Forward mirrors Back: entries are
-  pushed on Back and cleared on any new navigation.
+  pushed on Back and cleared on any new navigation. The blank start page is not
+  history; at either end Back/Forward stays put and says `no earlier page` /
+  `no later page`.
   Not done: keeping previous pages alive (one `Page` + V8 each, like Chrome's
   back/forward cache). It would make Back exact, but tbrowse stays light on
   memory.
-- **Downloads:** decided by the response (`Content-Disposition: attachment` or
-  non-HTML/text), following redirects. They save to the current directory with
-  a progress line. If the file exists, the prompt is "Overwrite? y/n". **n**
-  opens an editable "Save as" line prefilled with the path, and **Esc** cancels.
+- **Downloads (built):** decided by the response (`Content-Disposition:
+  attachment`, or a Content-Type that is not html/xhtml, `text/*`, json or xml;
+  no Content-Type is a page), following redirects. Obscura's HTTP client has a
+  `document_hook` (our patch) that sees each Document response before its body
+  is read; tbrowse's hook (`src/download.rs`, installed in `run`) takes files
+  and hands the stream to the engine, so cookies, redirects, referrer and POST
+  keep working with one request. The early render's own GET reaches the hook
+  too: the first stream wins and the load is cancelled. A download runs inside
+  `cancellable` like a load (Esc, Open, Back, Forward, link clicks cancel it).
+  Every download first asks (`Event::SaveAs`): the edit line shows
+  `Save as: ~/dev/foo.zip`, prefilled with the current directory joined with the
+  name (absolute; the home dir, `std::env::home_dir()`, shows as `~`), **Enter**
+  saves, **Esc** cancels with nothing written. A leading `~` (alone or before a
+  separator) is expanded to home on Enter; a relative path stays relative to the
+  current directory. Status lines use the `~` form too. It saves as
+  `<path>.part`, renamed on success and
+  deleted on cancel or error, so a cancelled overwrite keeps the old file. The
+  name is `filename*=UTF-8''…`, else `filename=`, else the URL's last path
+  segment, else `download`, cut to what follows the last `/` or `\`. The status
+  line shows `downloading foo.zip  12.3 / 40.0 MB  31%  (Esc cancels)` (no
+  length: `12.3 MB`; at most ~10 updates a second, no speed), then
+  `saved foo.zip (40.0 MB)`; a failure is an error line. The old page stays on
+  screen with no history entry. If the chosen file exists the engine asks (`Event::Exists`)
+  and the prompt is "Overwrite? y/n": **y** replaces it, **n** opens an editable
+  "Save as" line prefilled with the path (asked again if that exists too),
+  **Esc** cancels. Not built: a save-link key, `file://` downloads, several
+  downloads at once, background downloads.
 
 ## UX
 
@@ -138,7 +163,7 @@ Priority: speed over beauty.
 | Home / End | Top / bottom |
 | Tab / Shift+Tab | Cycle links and fields |
 | Enter | Activate |
-| Esc | Cancel a load or an edit line; clear search highlights |
+| Esc | Cancel a load, a download or an edit line; clear search highlights |
 | `/`, `n` / `N` | In-page search, next / previous match |
 | `?` | Full-screen help, any key closes it. The one-line help in the status bar stays |
 | `y` | Copy the selected link's URL. With no link selected: `no link selected — Y copies the page URL` |
@@ -189,7 +214,7 @@ Priority: speed over beauty.
 2. **Navigation and UX (done):** clicks through the same load as Open, clicking
    during a load, one-click open, Forward, scroll restore, `#section` jumps,
    edit line, in-page search, `y`/`Y`, `?` help. Clicks get early render too.
-3. **Downloads** (ahead of Forms; forms aren't needed yet).
+3. **Downloads (done):** see the Downloads paragraph under JS and interaction.
 4. **Forms,** including the Google and DuckDuckGo real-site search tests.
 
 ## Build
@@ -217,6 +242,12 @@ Patches (upstream status):
   main axis) on `AccessibilityStyle`, filled on both the layout and the
   cascade-only paths. Line breaks follow computed `display` (the BLOCK tag list
   is only the fallback when a node has no style). Not sent upstream yet.
+- `document_hook` on `ObscuraHttpClient` (called for Document requests with the
+  final URL, response headers and the unread `reqwest::Response`; it takes the
+  response or gives it back) and `pub use reqwest` in obscura-net, for
+  downloads. tbrowse-specific, not for upstream.
+- obscura-net's HTTP client uses connect and read timeouts instead of a 30 s
+  total deadline, which cut off long downloads. Generic; could go upstream.
 
 Obscura main also needs V8 on a big thread stack and `--stack-size` (see
 `big_stack_thread` in `src/engine.rs`).
