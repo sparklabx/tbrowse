@@ -17,9 +17,9 @@ Priority: speed over beauty.
  └─────────────────────────┘ lines └──────────────────────────────────────┘
 ```
 
-- **Engine:** official `obscura-browser` as a git dependency pinned to a commit,
-  with the `render` feature on so we can call `page.js.accessibility_styles()`.
-  Patched Obscura (see "Patched Obscura"), no CDP, no separate process.
+- **Engine:** `obscura-browser` from our fork, pinned to a tag (see "Patched
+  Obscura"), with the `render` feature on so we can call
+  `page.js.accessibility_styles()`. No CDP, no separate process.
 - **V8:** prebuilt static lib pulled by `deno_core` (v8 150.4.0). No source build.
 - **Threads:** a `Page` and its V8 isolate must stay on one thread.
   The engine thread owns the `Page` and does JS, the hidden check and layout.
@@ -206,14 +206,58 @@ incremental), and `cargo install cargo-nextest` + `cargo nextest run`.
 
 ## Patched Obscura
 
-tbrowse builds against the local `./obscura` checkout (Obscura `main`, past the
-pinned `0ecc417`) via `[patch."https://github.com/h4ckf0r0day/obscura"]` in
-`Cargo.toml`. The patch adds `inline` (inline-level box) and `flex_row` (flex
-container with a horizontal main axis) to `AccessibilityStyle`, filled on both
-the layout and the cascade-only paths. Line breaks follow computed `display`
-(the BLOCK tag list is only the fallback when a node has no style). Upstream PR
-pending. Obscura main also needs V8 on a big thread stack and
-`--stack-size` (see `big_stack_thread` in `src/engine.rs`).
+tbrowse depends on our fork `sparklabx/obscura` (public), pinned by tag in
+`Cargo.toml`. The fork's `tbrowse` branch is upstream `h4ckf0r0day/obscura`
+`main` plus our patches, one commit each. We patch without waiting for
+upstream; a generic patch may also go upstream as a PR, and once merged the
+next sync drops our copy.
+
+Patches (upstream status):
+- `inline` (inline-level box) and `flex_row` (flex container with a horizontal
+  main axis) on `AccessibilityStyle`, filled on both the layout and the
+  cascade-only paths. Line breaks follow computed `display` (the BLOCK tag list
+  is only the fallback when a node has no style). Not sent upstream yet.
+
+Obscura main also needs V8 on a big thread stack and `--stack-size` (see
+`big_stack_thread` in `src/engine.rs`).
+
+**Local setup:** plain builds use the fork's tag. Only Obscura work needs a
+checkout: clone the fork into `./obscura` (gitignored) with remotes `origin` =
+upstream and `fork` = ours, on branch `tbrowse`, and build with
+`--config .cargo/obscura-local.toml` (e.g. `cargo nextest run --config
+.cargo/obscura-local.toml`), which points every `obscura-*` crate at the
+checkout. It is opt-in, not `.cargo/config.toml`, because while it is on,
+`Cargo.lock` records the crates as paths without the commit hash; any plain
+cargo command restores the git entries. `cargo --config … nextest` does not
+pass it through; put `--config` after `nextest run`.
+
+**Tags:** `tbrowse-YYYY-MM-DD` (add `-2` for a second one that day), annotated
+with the upstream base and the patches, e.g. `-m "upstream efe1c95 + flex-row
+layout"`. A tag is never moved or reused: it keeps the pinned commit alive after
+a rebase, and `Cargo.lock` records its hash.
+
+**Adding a patch:** commit on `tbrowse` in `./obscura` → run tbrowse's tests
+with the opt-in config → push `fork tbrowse`, tag, push the tag → bump `tag =`
+in `Cargo.toml`, run a plain cargo build so `Cargo.lock` pins the new hash, and
+commit both with the tbrowse change that uses it → add a line above.
+
+**Syncing with upstream** (when tbrowse needs an upstream fix, or about monthly):
+
+```
+upstream main:  A──B──C──D──E              fork tbrowse:  C──P1──P2  ← Cargo.toml tag
+
+git fetch origin; git rebase origin/main   (on tbrowse)
+
+upstream main:  A──B──C──D──E
+fork tbrowse:                E──P1'──P2'   same patches, replayed on E
+```
+
+Then run `cargo nextest run` and the real-site tests (`-j1`), both with the
+opt-in config. If they fail,
+fix the patch commit or abort and stay on the old tag. If they pass, push
+`fork tbrowse --force-with-lease`, tag the new head, push the tag, and bump
+`tag =`. A patch upstream has merged drops out during the rebase (git skips it
+or it conflicts trivially; drop it) and its line above goes.
 
 ## Known limits
 

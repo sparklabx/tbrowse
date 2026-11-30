@@ -1,0 +1,8 @@
+# Opt-in: build against the ./obscura checkout instead of the fork's tag, e.g.
+# `cargo nextest run --config .cargo/obscura-local.toml`. See "Patched Obscura" in docs/design.md.
+[patch."https://github.com/sparklabx/obscura"]
+obscura-browser = { path = "obscura/crates/obscura-browser" }
+obscura-dom = { path = "obscura/crates/obscura-dom" }
+obscura-js = { path = "obscura/crates/obscura-js" }
+obscura-net = { path = "obscura/crates/obscura-net" }
+obscura-render = { path = "obscura/crates/obscura-render" }

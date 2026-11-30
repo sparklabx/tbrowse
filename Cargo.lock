@@ -472,6 +472,7 @@ dependencies = [
 [[package]]
 name = "cosmic-text"
 version = "0.14.2"
+source = "git+https://github.com/sparklabx/obscura?tag=tbrowse-2026-11-30#2e9c668a60ae176fc68f8f578a7a72d68ec6e8e0"
 dependencies = [
  "bitflags",
  "fontdb 0.16.2",
@@ -1772,6 +1773,7 @@ dependencies = [
 [[package]]
 name = "obscura-browser"
 version = "0.1.0"
+source = "git+https://github.com/sparklabx/obscura?tag=tbrowse-2026-11-30#2e9c668a60ae176fc68f8f578a7a72d68ec6e8e0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1791,6 +1793,7 @@ dependencies = [
 [[package]]
 name = "obscura-dom"
 version = "0.1.0"
+source = "git+https://github.com/sparklabx/obscura?tag=tbrowse-2026-11-30#2e9c668a60ae176fc68f8f578a7a72d68ec6e8e0"
 dependencies = [
  "cssparser",
  "html5ever",
@@ -1805,6 +1808,7 @@ dependencies = [
 [[package]]
 name = "obscura-js"
 version = "0.1.0"
+source = "git+https://github.com/sparklabx/obscura?tag=tbrowse-2026-11-30#2e9c668a60ae176fc68f8f578a7a72d68ec6e8e0"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -1839,6 +1843,7 @@ dependencies = [
 [[package]]
 name = "obscura-net"
 version = "0.1.0"
+source = "git+https://github.com/sparklabx/obscura?tag=tbrowse-2026-11-30#2e9c668a60ae176fc68f8f578a7a72d68ec6e8e0"
 dependencies = [
  "async-trait",
  "compression-codecs",
@@ -1858,6 +1863,7 @@ dependencies = [
 [[package]]
 name = "obscura-render"
 version = "0.1.0"
+source = "git+https://github.com/sparklabx/obscura?tag=tbrowse-2026-11-30#2e9c668a60ae176fc68f8f578a7a72d68ec6e8e0"
 dependencies = [
  "ab_glyph",
  "base64 0.22.1",
@@ -1879,6 +1885,7 @@ dependencies = [
 [[package]]
 name = "obscura-ssrf"
 version = "0.1.0"
+source = "git+https://github.com/sparklabx/obscura?tag=tbrowse-2026-11-30#2e9c668a60ae176fc68f8f578a7a72d68ec6e8e0"
 
 [[package]]
 name = "once_cell"
@@ -3024,6 +3031,7 @@ dependencies = [
 [[package]]
 name = "taffy"
 version = "0.12.1"
+source = "git+https://github.com/sparklabx/obscura?tag=tbrowse-2026-11-30#2e9c668a60ae176fc68f8f578a7a72d68ec6e8e0"
 dependencies = [
  "arrayvec",
  "grid",
