@@ -1,7 +1,7 @@
 //! tbrowse UI thread: keys, mouse and drawing. The engine thread does everything else.
 use crossterm::clipboard::CopyToClipboard;
 use crossterm::event::{self, Event as Term, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind};
-use crossterm::style::{Attribute, Stylize};
+use crossterm::style::{Attribute, Color, Stylize};
 use crossterm::{cursor, execute, queue, terminal};
 use obscura_dom::NodeId;
 use std::collections::HashMap;
@@ -549,7 +549,8 @@ impl Ui {
                 let i = self.top + row;
                 let first = self.matches.partition_point(|m| m.line < i);
                 let hits: Vec<Match> = self.matches[first..].iter().take_while(|m| m.line == i).copied().collect();
-                self.lines.get(i).map(|l| self.styled(l, w, &hits)).unwrap_or_default()
+                let cur = self.matches.get(self.current).copied();
+                self.lines.get(i).map(|l| self.styled(l, w, &hits, cur)).unwrap_or_default()
             };
             if self.drawn[row] != s {
                 queue!(out, cursor::MoveTo(0, row as u16), terminal::Clear(terminal::ClearType::CurrentLine))?;
@@ -566,7 +567,7 @@ impl Ui {
         format!("{}", clip_left(&text, w).reverse())
     }
 
-    /// The edit line: the label and text on the bar, the cursor cell drawn unreversed.
+    /// The edit line on the normal background: bold label, block cursor.
     fn prompt_line(&self, p: &Prompt, w: usize) -> String {
         let shown = match &p.field {
             Some((_, Field::Password(_))) => "*".repeat(p.edit.text.chars().count()),
@@ -579,30 +580,37 @@ impl Ui {
             None if p.save => "Save as: ",
             None => "Go to: ",
         };
-        let before: String = label.chars().chain(chars[..p.edit.cursor].iter().copied()).collect();
+        let before: String = chars[..p.edit.cursor].iter().collect();
         let at = chars.get(p.edit.cursor).copied().unwrap_or(' ');
         let after: String = chars.iter().skip(p.edit.cursor + 1).collect();
-        let before = clip_left(&before, w.saturating_sub(1));
-        let after = clip_right(&after, w.saturating_sub(text_width(&before) + at.width().unwrap_or(1)));
-        format!("{}{at}{}", before.reverse(), after.reverse())
+        let at_w = at.width().unwrap_or(1);
+        // the label always shows; only the typed text scrolls
+        let before = clip_left(&before, w.saturating_sub(label.len() + at_w));
+        let after = clip_right(&after, w.saturating_sub(label.len() + text_width(&before) + at_w));
+        format!("{}{before}{}{after}", label.bold(), at.to_string().reverse())
     }
 
-    /// One line in terminal styles: links underlined, the focused link and search matches reversed, headings bold.
-    fn styled(&self, l: &Line, w: usize, hits: &[Match]) -> String {
+    /// One line in terminal styles: links underlined, the focused link reversed, search matches yellow (the current one reversed), headings bold.
+    fn styled(&self, l: &Line, w: usize, hits: &[Match], cur: Option<Match>) -> String {
         let mut out = String::new();
-        let (mut col, mut seg, mut seg_link, mut seg_hit) = (0, String::new(), None, false);
-        let mut flush = |seg: &mut String, link: Option<NodeId>, hit: bool| {
+        let (mut col, mut seg, mut seg_link, mut seg_hit) = (0, String::new(), None, None);
+        let mut flush = |seg: &mut String, link: Option<NodeId>, hit: Option<bool>| {
             let mut s = std::mem::take(seg).stylize();
             if l.bold { s = s.attribute(Attribute::Bold) }
             if link.is_some() { s = s.attribute(Attribute::Underlined) }
-            if hit || (link.is_some() && link == self.focus) { s = s.attribute(Attribute::Reverse) }
+            match hit {
+                Some(true) => s = s.attribute(Attribute::Reverse),
+                Some(false) => s = s.on(Color::Yellow).with(Color::Black),
+                None => {}
+            }
+            if link.is_some() && link == self.focus { s = s.attribute(Attribute::Reverse) }
             out.push_str(&s.to_string());
         };
         for c in l.text.chars() {
             let cw = c.width().unwrap_or(0);
             if col + cw > w { break }
             let link = l.links.get(col).copied().flatten();
-            let hit = hits.iter().any(|m| col >= m.start && col < m.end);
+            let hit = hits.iter().find(|m| col >= m.start && col < m.end).map(|&m| Some(m) == cur);
             if (link != seg_link || hit != seg_hit) && !seg.is_empty() { flush(&mut seg, seg_link, seg_hit) }
             (seg_link, seg_hit) = (link, hit);
             seg.push(c);

@@ -215,12 +215,14 @@ Priority: speed over beauty.
   on `https://github.com/foo/bar` it removes `bar`, then `/`, then `foo`.
   Ctrl+Backspace is accepted in both forms terminals send (Backspace+Ctrl, or
   Ctrl+H/0x08). No Ctrl+W, no other readline keys. Written by hand, no crate.
+- **Edit line colors:** only basic ANSI colors, never the page's default fg/bg. The edit line is not reversed: bold
+  label, text on the normal background, a reversed block cursor. The status bar stays reversed.
 - **Status line:** `title — url  [line/total]`, `loading <url> … (Esc cancels)`,
   `page updated — r`, error text, plus `copied <url>` and
   `still loading — Esc first`. Loading and errors stay in the status line
   and the old page stays on screen. Resize re-lays out to the new width.
 - **In-page search:** runs on the UI thread over the laid-out lines,
-  case-insensitive, with matches in reverse video. `/` opens the edit line;
+  case-insensitive, with matches in yellow (the current one in reverse video). `/` opens the edit line;
   Enter jumps to the first match at or below the top line (wrapping to the
   start); `n` / `N` step through matches; no match shows `not found: <q>`; Esc
   closes the edit line. Highlights clear when the next page arrives or on Esc
