@@ -610,7 +610,7 @@ impl<'a> Layout<'a> {
                         continue;
                     }
                     self.push(' ');
-                    while self.cur.links.len() % 8 != 0 {
+                    while !self.cur.links.len().is_multiple_of(8) {
                         self.push(' ')
                     }
                 }

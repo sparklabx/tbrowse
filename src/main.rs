@@ -185,47 +185,6 @@ fn command(input: &str) -> Option<Cmd> {
     Some(Cmd::Open(format!("https://{input}")))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn is_open(i: &str, url: &str) -> bool {
-        matches!(command(i), Some(Cmd::Open(u)) if u == url)
-    }
-    fn is_search(i: &str, q: &str) -> bool {
-        matches!(command(i), Some(Cmd::Search(s)) if s == q)
-    }
-
-    #[test]
-    fn address_bar_opens_urls_and_searches_the_rest() {
-        assert!(is_open("example.com", "https://example.com"));
-        assert!(is_open("localhost:8080", "https://localhost:8080"));
-        assert!(is_open("https://x.y/z", "https://x.y/z"));
-        assert!(is_open("about:blank", "about:blank"));
-        assert!(is_search("rust programming", "rust programming"));
-        assert!(is_search("rust", "rust"));
-        assert!(is_search("?example.com", "example.com"));
-        assert!(is_search("? spaced query", "spaced query"));
-        assert!(command("?").is_none());
-    }
-
-    #[test]
-    fn visible_links_are_picked_by_screen_position() {
-        let line = |ids: &[u32]| Line {
-            text: String::new(),
-            bold: false,
-            links: ids.iter().map(|&n| Some(NodeId::new(n))).collect(),
-            anchors: vec![],
-        };
-        // lines 0..5 hold links 0..5; a screen of 2 rows at top 2 shows lines 2 and 3
-        let lines: Vec<Line> = (0..5).map(|n| line(&[n])).collect();
-        let links = link_list(&lines);
-        assert_eq!(visible_link(&links, 2, 2, false), Some(2));
-        assert_eq!(visible_link(&links, 2, 2, true), Some(3));
-        assert_eq!(visible_link(&links, 9, 2, true), None);
-    }
-}
-
 /// The links and fields in reading order as `(line, node)`, each once, at its first line.
 fn link_list(lines: &[Line]) -> Vec<(usize, NodeId)> {
     let mut links: Vec<(usize, NodeId)> = vec![];
@@ -876,5 +835,46 @@ impl Ui {
             flush(&mut seg, seg_link, seg_hit)
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn is_open(i: &str, url: &str) -> bool {
+        matches!(command(i), Some(Cmd::Open(u)) if u == url)
+    }
+    fn is_search(i: &str, q: &str) -> bool {
+        matches!(command(i), Some(Cmd::Search(s)) if s == q)
+    }
+
+    #[test]
+    fn address_bar_opens_urls_and_searches_the_rest() {
+        assert!(is_open("example.com", "https://example.com"));
+        assert!(is_open("localhost:8080", "https://localhost:8080"));
+        assert!(is_open("https://x.y/z", "https://x.y/z"));
+        assert!(is_open("about:blank", "about:blank"));
+        assert!(is_search("rust programming", "rust programming"));
+        assert!(is_search("rust", "rust"));
+        assert!(is_search("?example.com", "example.com"));
+        assert!(is_search("? spaced query", "spaced query"));
+        assert!(command("?").is_none());
+    }
+
+    #[test]
+    fn visible_links_are_picked_by_screen_position() {
+        let line = |ids: &[u32]| Line {
+            text: String::new(),
+            bold: false,
+            links: ids.iter().map(|&n| Some(NodeId::new(n))).collect(),
+            anchors: vec![],
+        };
+        // lines 0..5 hold links 0..5; a screen of 2 rows at top 2 shows lines 2 and 3
+        let lines: Vec<Line> = (0..5).map(|n| line(&[n])).collect();
+        let links = link_list(&lines);
+        assert_eq!(visible_link(&links, 2, 2, false), Some(2));
+        assert_eq!(visible_link(&links, 2, 2, true), Some(3));
+        assert_eq!(visible_link(&links, 9, 2, true), None);
     }
 }

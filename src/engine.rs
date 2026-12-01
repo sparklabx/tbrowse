@@ -120,13 +120,24 @@ impl Engine {
     }
 }
 
+/// A laid-out page: its lines, the resolved href of each link and its fields.
+type Shown = (Vec<Line>, HashMap<NodeId, String>, HashMap<NodeId, Field>);
+
+/// `Shown` with the title first.
+type EarlyPage = (
+    String,
+    Vec<Line>,
+    HashMap<NodeId, String>,
+    HashMap<NodeId, Field>,
+);
+
 /// A page in the history: its URL and, for a POST page, the method and body (never resent unasked), plus what's needed to show it at once.
 #[derive(Clone)]
 struct Entry {
     url: String,
     post: Option<(String, String)>,
     /// Only the newest CACHED_PAGES keep their lines (and the link and field maps that go with them).
-    shown: Option<(Vec<Line>, HashMap<NodeId, String>, HashMap<NodeId, Field>)>,
+    shown: Option<Shown>,
     top: usize,
 }
 
@@ -360,12 +371,7 @@ fn early_render(
     html: String,
     width: usize,
     batch_px: f64,
-) -> tokio::sync::oneshot::Receiver<(
-    String,
-    Vec<Line>,
-    HashMap<NodeId, String>,
-    HashMap<NodeId, Field>,
-)> {
+) -> tokio::sync::oneshot::Receiver<EarlyPage> {
     let (tx, rx) = tokio::sync::oneshot::channel();
     big_stack_thread(move || {
         let mut p = Page::new(
@@ -508,7 +514,7 @@ impl State {
         let prev = self.here();
         let get = from_doc
             .as_ref()
-            .map_or(true, |(m, _)| m.eq_ignore_ascii_case("GET"));
+            .is_none_or(|(m, _)| m.eq_ignore_ascii_case("GET"));
         let ok = self.load(&url, get, from_doc.clone()).await;
         if ok {
             self.remember(prev);
