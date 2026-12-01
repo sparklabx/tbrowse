@@ -1,4 +1,4 @@
-//! The one-line editor behind the `g` and `/` prompts. The cursor counts chars, not bytes or cells.
+//! The one-line editor behind the `o`/`O` and `/` prompts. The cursor counts chars, not bytes or cells.
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 /// A word stops at URL punctuation and space.

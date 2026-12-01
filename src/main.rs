@@ -13,22 +13,24 @@ use tbrowse::layout::{Field, Line};
 use tbrowse::search::{find, Match};
 use unicode_width::UnicodeWidthChar;
 
-const HELP: &str = "g go  / find  Tab/Enter links+fields  h/l back/forward  y copy  ? help  Esc cancel  Ctrl+Q quit";
+const HELP: &str = "o/O go  / find  Tab/Enter links+fields  h/l back/forward  y copy  ? help  Esc cancel  Ctrl+Q quit";
 
 /// The full-screen `?` help; the same keys as the table in docs/design.md.
 const HELP_PAGE: &[&str] = &[
     "tbrowse keys",
     "",
     "q / Ctrl+Q            Quit",
-    "g                     Go to a URL or file (starts with the current URL)",
+    "o                     Go to a URL or file (empty line)",
+    "O                     Go to a URL or file (starts with the current URL)",
     "r                     Redraw from the current DOM",
     "h / Left / Backspace  Back",
     "l / Right             Forward",
     "j / Down, k / Up      Scroll 1 line",
-    "Space / PageDown      Scroll one screen down",
-    "PageUp                Scroll one screen up",
-    "Home / End            Top / bottom",
-    "Tab / Shift+Tab       Select next / previous link or field",
+    "d / u                 Scroll half a screen down / up",
+    "g / G, Home / End     Top / bottom",
+    "w / b                 Select next / previous link or field",
+    "Tab / Shift+Tab       Same as w / b",
+    "< / >                 Select the first / last link or field on screen",
     "Enter                 Open the selected link, edit the selected field, toggle a checkbox",
     "Esc                   Cancel a load, close an edit line, clear search highlights",
     "/                     Find in the page",
@@ -48,7 +50,7 @@ const HELP_PAGE: &[&str] = &[
     "Any key closes this help.",
 ];
 
-/// The bottom edit line: `g` (go to), `/` (find), Save as (every download asks first, and again when the reader said n to an overwrite),
+/// The bottom edit line: `o`/`O` (go to), `/` (find), Save as (every download asks first, and again when the reader said n to an overwrite),
 /// or a text field (`field`: its node and kind).
 struct Prompt {
     search: bool,
@@ -150,6 +152,34 @@ mod tests {
         assert!(is_search("? spaced query", "spaced query"));
         assert!(command("?").is_none());
     }
+
+    #[test]
+    fn visible_links_are_picked_by_screen_position() {
+        let line = |ids: &[u32]| Line { text: String::new(), bold: false, links: ids.iter().map(|&n| Some(NodeId::new(n))).collect(), anchors: vec![] };
+        // lines 0..5 hold links 0..5; a screen of 2 rows at top 2 shows lines 2 and 3
+        let lines: Vec<Line> = (0..5).map(|n| line(&[n])).collect();
+        let links = link_list(&lines);
+        assert_eq!(visible_link(&links, 2, 2, false), Some(2));
+        assert_eq!(visible_link(&links, 2, 2, true), Some(3));
+        assert_eq!(visible_link(&links, 9, 2, true), None);
+    }
+}
+
+/// The links and fields in reading order as `(line, node)`, each once, at its first line.
+fn link_list(lines: &[Line]) -> Vec<(usize, NodeId)> {
+    let mut links: Vec<(usize, NodeId)> = vec![];
+    for (i, l) in lines.iter().enumerate() {
+        for &n in l.links.iter().flatten() {
+            if !links.iter().any(|&(_, m)| m == n) { links.push((i, n)) }
+        }
+    }
+    links
+}
+
+/// Index of the first (or `last`) link whose line is in `top..top + rows`.
+fn visible_link(links: &[(usize, NodeId)], top: usize, rows: usize, last: bool) -> Option<usize> {
+    let on = |&(i, _): &(usize, NodeId)| (top..top + rows).contains(&i);
+    if last { links.iter().rposition(on) } else { links.iter().position(on) }
 }
 
 /// The longest tail of `s` that fits `w` cells.
@@ -343,14 +373,14 @@ impl Ui {
             }
             return false;
         }
-        let page = self.size.1.saturating_sub(2) as isize;
         match k.code {
             KeyCode::Char('q') => return true,
             KeyCode::Esc => {
                 self.matches.clear(); // the query stays, so `n` brings them back (like less)
                 self.engine.send(Cmd::Cancel);
             }
-            KeyCode::Char('g') => self.prompt = Some(Prompt { search: false, save: false, field: None, edit: Edit::new(self.url.clone()) }),
+            KeyCode::Char('o') => self.prompt = Some(Prompt { search: false, save: false, field: None, edit: Edit::default() }),
+            KeyCode::Char('O') => self.prompt = Some(Prompt { search: false, save: false, field: None, edit: Edit::new(self.url.clone()) }),
             KeyCode::Char('/') => self.prompt = Some(Prompt { search: true, save: false, field: None, edit: Edit::default() }),
             KeyCode::Char('n') => self.step(1),
             KeyCode::Char('N') => self.step(-1),
@@ -362,12 +392,14 @@ impl Ui {
             KeyCode::Right | KeyCode::Char('l') => self.engine.send(Cmd::Forward),
             KeyCode::Down | KeyCode::Char('j') => self.scroll_by(1),
             KeyCode::Up | KeyCode::Char('k') => self.scroll_by(-1),
-            KeyCode::PageDown | KeyCode::Char(' ') => self.scroll_by(page),
-            KeyCode::PageUp => self.scroll_by(-page),
-            KeyCode::Home => self.scroll_to(0),
-            KeyCode::End => self.scroll_to(self.lines.len()),
-            KeyCode::Tab => self.cycle(1),
-            KeyCode::BackTab => self.cycle(-1),
+            KeyCode::Char('d') => self.scroll_by((self.rows() / 2) as isize),
+            KeyCode::Char('u') => self.scroll_by(-((self.rows() / 2) as isize)),
+            KeyCode::Home | KeyCode::Char('g') => self.scroll_to(0),
+            KeyCode::End | KeyCode::Char('G') => self.scroll_to(self.lines.len()),
+            KeyCode::Tab | KeyCode::Char('w') => self.cycle(1),
+            KeyCode::BackTab | KeyCode::Char('b') => self.cycle(-1),
+            KeyCode::Char('<') => self.select_visible(false),
+            KeyCode::Char('>') => self.select_visible(true),
             KeyCode::Enter => if let Some(nid) = self.focus { self.activate(nid) },
             _ => {}
         }
@@ -481,21 +513,25 @@ impl Ui {
     }
 
     /// Tab/Shift+Tab through links in reading order, scrolling to the one picked.
+    /// A focus that scrolled off screen counts as unset: restart from the visible links.
     fn cycle(&mut self, dir: isize) {
-        let mut links: Vec<(usize, NodeId)> = vec![];
-        for (i, l) in self.lines.iter().enumerate() {
-            for &n in l.links.iter().flatten() {
-                if !links.iter().any(|&(_, m)| m == n) { links.push((i, n)) }
-            }
-        }
+        let links = link_list(&self.lines);
         if links.is_empty() { return }
-        let at = match self.focus.and_then(|f| links.iter().position(|&(_, n)| n == f)) {
+        let (top, rows) = (self.top, self.rows());
+        let focused = self.focus.and_then(|f| links.iter().position(|&(_, n)| n == f)).filter(|&p| (top..top + rows).contains(&links[p].0));
+        let at = match focused {
             Some(p) => (p as isize + dir).rem_euclid(links.len() as isize) as usize,
-            None => links.iter().position(|&(i, _)| i >= self.top).unwrap_or(0),
+            None => visible_link(&links, top, rows, dir < 0).or_else(|| links.iter().position(|&(i, _)| i >= top)).unwrap_or(0),
         };
         let (line, nid) = links[at];
         self.focus = Some(nid);
         if line < self.top || line >= self.top + self.rows() { self.scroll_to(line.saturating_sub(self.rows() / 2)) }
+    }
+
+    /// `<` / `>`: select the first / last link or field on screen, without scrolling.
+    fn select_visible(&mut self, last: bool) {
+        let links = link_list(&self.lines);
+        if let Some(at) = visible_link(&links, self.top, self.rows(), last) { self.focus = Some(links[at].1) }
     }
 
     fn draw(&mut self) -> std::io::Result<()> {

@@ -182,14 +182,15 @@ Priority: speed over beauty.
 | Key | Action |
 |---|---|
 | `q` / Ctrl+Q | Quit |
-| `g` | Go-to line, prefilled with the current URL. Like Chrome's address bar: a URL or existing path opens; text with whitespace, or without a `.` (other than `localhost[:port]`), is a search; a leading `?` forces a search (`?` alone does nothing). A search is a POST of `q=…` to `https://html.duckduckgo.com/html/` (its GET results are a bot check). No other engine. |
+| `o` / `O` | Go-to line: `o` empty, `O` prefilled with the current URL. Like Chrome's address bar: a URL or existing path opens; text with whitespace, or without a `.` (other than `localhost[:port]`), is a search; a leading `?` forces a search (`?` alone does nothing). A search is a POST of `q=…` to `https://html.duckduckgo.com/html/` (its GET results are a bot check). No other engine. |
 | `r` | Redraw from the current DOM |
 | `h` / `←` / Backspace | Back |
 | `l` / `→` | Forward |
 | `j` / `↓`, `k` / `↑` | Scroll 1 line |
-| Space / PageDown, PageUp | Scroll one screen |
-| Home / End | Top / bottom |
-| Tab / Shift+Tab | Cycle links and fields |
+| `d` / `u` | Scroll half a screen down / up |
+| `g` / `G`, Home / End | Top / bottom |
+| `w` / `b`, Tab / Shift+Tab | Cycle links and fields; a selection scrolled off screen restarts from the first (`w`) or last (`b`) visible one |
+| `<` / `>` | Select the first / last link or field on screen, without scrolling |
 | Enter | Activate: open a link, click a button/checkbox/radio, edit a text field, open a select's list |
 | In a field's edit line | Enter submits, Tab keeps the text and selects the next link or field, Esc cancels |
 | In a select list | `j`/`↓`, `k`/`↑` move, Enter picks, Esc cancels |
@@ -204,11 +205,11 @@ Priority: speed over beauty.
 
 - **Mouse:** the wheel scrolls 3 lines. One click opens a link. On mouse-down the link turns reversed right away and
   the status shows loading, so the click visibly registered. No spinner.
-- **`g` prompt:** prefilled with the current URL. Input containing `://` or
+- **Go-to prompt:** `o` is empty, `O` is prefilled with the current URL. Input containing `://` or
   starting with `about:` is used as typed. An existing path on disk becomes
   `file://<absolute>`. Anything else gets `https://`. `tbrowse` with no
   argument opens an empty go-to line.
-- **Edit line:** shared by `g`, `/`, and form fields. `←`/`→` move
+- **Edit line:** shared by `o`/`O`, `/`, and form fields. `←`/`→` move
   the cursor, Ctrl+`←`/`→` move a word, Ctrl+Backspace deletes the word before
   the cursor. A word stops at URL punctuation `/ . ? & = - _ :` and space, so
   on `https://github.com/foo/bar` it removes `bar`, then `/`, then `foo`.
