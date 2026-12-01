@@ -25,8 +25,6 @@ Priority: speed over beauty.
   The engine thread owns the `Page` and does JS, the hidden check and layout.
   It sends finished lines over a channel. The UI thread only handles input and
   drawing, so it never freezes during loads (Esc cancels, Ctrl+Q quits).
-- **Old v1 code** (CDP, viuer, PNG/block renderer) is deleted. It stays in git
-  history.
 
 ## Rendering
 
@@ -43,8 +41,9 @@ Priority: speed over beauty.
   - Block elements start a line. Inline text wraps at terminal width.
   - `<pre>` keeps spacing. Lists get `•` or `1.`. Headings are bold.
   - Tables become column grids.
-  - Flex, grid, floats and CSS sizes are ignored, so a sidebar stacks
-    above or below the content.
+  - Short flex rows (every item one line) join onto one line, two spaces
+    apart. Other flex, grid, floats and CSS sizes are ignored, so a sidebar
+    stacks above or below the content.
 - **Repaint:** every change re-lays out the whole page (~1 ms), then sends only
   the changed terminal lines.
 
@@ -240,20 +239,6 @@ Priority: speed over beauty.
 | Engine | Local HTML in the real engine: click → settle → assert text | `cargo nextest run` (preferred: a process per test isolates crashes and global state) |
 | Real sites | `#[ignore]` smoke tests with loose asserts. Covers GitHub releases assets (open an "Assets" section) and the GitHub org repo link. DuckDuckGo HTML search (`duckduckgo_html_search`: type a query in the page's box; `duckduckgo_address_bar_search_next_and_back`: `Cmd::Search`, Next, Back). | `cargo nextest run --run-ignored only` |
 
-## Milestones
-
-1. **Read-only (done):** load, JS, hidden check, layout, scroll, click links, back,
-   `r` redraw, lazy batches. First real-site check: opening a GitHub
-   release's "Assets" section shows its download links.
-2. **Navigation and UX (done):** clicks through the same load as Open, clicking
-   during a load, one-click open, Forward, scroll restore, `#section` jumps,
-   edit line, in-page search, `y`/`Y`, `?` help. Clicks get early render too.
-3. **Downloads (done):** see the Downloads paragraph under JS and interaction.
-4. **DuckDuckGo search (address bar + the form parts DuckDuckGo HTML uses):**
-   see the Forms paragraph under JS and interaction and the address-bar rule
-   under "UX". Google and DuckDuckGo's JS site are parked, see
-   `docs/known-issues.md`.
-
 ## Build
 
 Normal setup: a C toolchain (`build-essential` on Debian/Ubuntu, Xcode CLT on
@@ -343,34 +328,23 @@ or it conflicts trivially; drop it) and its line above goes.
 - No loading spinner (nice to have).
 - Table `colspan`/`rowspan` are ignored.
 
-## Spike findings (Nov 2026, Obscura `0ecc417`)
-
-Throwaway spike embedding `obscura-browser`. Numbers are from GitHub releases
-(`h4ckf0r0day/obscura/releases`) on a slow network unless noted.
+## Obscura API notes
 
 - **Embedding:** `BrowserContext::new` → `Page::new` → `navigate_with_wait` →
-  `settle` → `with_dom` works. Text walk of the GitHub DOM: 2–3 ms. Load
-  7–14 s, settle 2–3 s. example.com loads in ~0.3–0.7 s.
+  `settle` → `with_dom`.
 - **`page.evaluate` takes one expression.** `a; b` is a syntax error and returns
   `null`. Wrap statements in an IIFE: `(()=>{ …; return x })()`.
-- **Hidden check:** the fast path `accessibility_styles_without_layout` returns
-  `None` on purpose when it can't be sure, and Obscura's own test asserts it. An
-  earlier idea to patch it to skip instead was wrong (skipped elements would
-  show as visible) and was dropped. `accessibility_styles()` on GitHub: 5 130
-  elements, 558 hidden. The render cache is shared: whatever computes layout
-  first (JS position reads, `scrollIntoView`), the hidden check after it costs
-  ~19 ms. Any DOM change drops it.
 - **Rust node → JS element:** `globalThis._wrap(nid)` with `nid = NodeId::index()`
   returns the live element (Obscura's CDP `resolveNode` uses the same).
   JS nodes carry the reverse as `_nid`. Several position reads inside one
-  `evaluate` share one layout (7 elements in 24 ms on example.com).
-- **GitHub "loading forever" (assets lists):** not an Obscura bug. The 9 asset
-  lists sit inside collapsed `<details>` (zero-size, so never visible), and a
-  real browser also loads them only when opened. Clicking the summary while it
-  is inside Obscura's window loaded the list in ~4 s. Lazy `include-fragment`s
-  outside the window never start; inside, they load and get inserted, but
-  after `settle` has already returned.
-- **IntersectionObserver honors the window:** with a 4000 px viewport, targets at
-  100 and 3000 px fire, 6000 doesn't. After `scrollTo(0, 4000)`, 6000 fires.
-- **V8 isolates:** two `Page`s in parallel test threads of one process passed
-  20/20 runs with plain `cargo test`. So nextest is preferred, not required.
+  `evaluate` share one layout.
+- **Hidden check:** the fast path `accessibility_styles_without_layout` returns
+  `None` on purpose when it can't be sure; don't patch it to skip (skipped
+  elements would show as visible). The render cache is shared: after anything
+  computes layout (JS position reads, `scrollIntoView`), the hidden check is
+  cheap. Any DOM change drops it.
+- **Lazy content:** IntersectionObserver honors the window (viewport) size, and
+  lazy `include-fragment`s outside it never start. GitHub's asset lists sit in
+  collapsed `<details>` and load only when opened, as in a real browser.
+- **V8 isolates:** two `Page`s in parallel threads of one process work, so
+  nextest is preferred, not required.

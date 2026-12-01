@@ -1,34 +1,82 @@
 # tbrowse
 
-Trình duyệt web dạng chữ trong terminal, kiểu links, nhưng chạy JS thật. Engine là Obscura (Rust + V8) được nhúng thẳng vào tbrowse: không cần tải Obscura riêng, không có tiến trình phụ. Thiết kế: `docs/design.md`.
+A links-style web browser for the terminal that runs real JavaScript. The engine is
+[Obscura](https://github.com/sparklabx/obscura) (Rust + V8), embedded in tbrowse: there is no
+separate process to install or start. Design: `docs/design.md`.
 
-## Chạy
+<!-- screenshot: docs/screenshot.png -->
 
-1. Cài Rust (https://rustup.rs) và một trình biên dịch C (`build-essential` trên Debian/Ubuntu, Xcode CLT trên macOS, MSVC trên Windows). Máy Linux không có gcc/clang có thể dùng zig: xem `.env.example` (không bắt buộc).
-2. Chạy:
+## Install
+
+Download a build from GitHub Releases (Linux x86_64, macOS Apple Silicon), unpack it and put
+`tbrowse` on your `PATH`.
+
+### Build from source
+
+You need Rust (https://rustup.rs) and a C toolchain (`build-essential` on Debian/Ubuntu, Xcode
+command line tools on macOS). On a Linux machine without gcc/clang you can use zig as the C
+toolchain: from the repo root run `set -a && . ./.env.example && set +a` before `cargo`.
 
 ```
-cargo run --release -- news.ycombinator.com
-cargo run --release -- ./trang.html     # file trên máy
-cargo nextest run                        # test (test web thật: --run-ignored only)
+cargo build --release     # binary: target/release/tbrowse
 ```
 
-## Phím
+## Usage
 
-| Phím | Tác dụng |
+```
+tbrowse <url|file>
+tbrowse                   # opens an empty go-to line
+```
+
+The go-to line (`o` / `O`) works like Chrome's address bar. A URL or an existing path opens.
+Text with whitespace, or without a `.` (other than `localhost[:port]`), is a search on
+DuckDuckGo; a leading `?` forces a search. Press `?` in the browser for the key help.
+
+## Keys
+
+| Key | Action |
 |---|---|
-| click chuột, Tab / Shift+Tab rồi Enter | mở link, mở/đóng mục thu gọn |
-| lăn chuột, ↑ ↓ j k, PgUp PgDn Space, Home End | cuộn |
-| g | nhập URL |
-| ← Backspace h | quay lại (tức thì, từ cache) |
-| r | vẽ lại khi thanh trạng thái báo `page updated — r` |
-| Esc | huỷ trang đang tải |
-| q, Ctrl+Q | thoát |
+| `q` / Ctrl+Q | Quit |
+| `o` | Go to a URL, file or search (empty line) |
+| `O` | Same, with the current URL filled in |
+| `r` | Redraw from the current DOM (the status bar says `page updated — r` when it changed) |
+| `h` / `←` / Backspace | Back |
+| `l` / `→` | Forward |
+| `j` / `↓`, `k` / `↑` | Scroll 1 line |
+| `d` / `u` | Scroll half a screen down / up |
+| `g` / `G`, Home / End | Top / bottom |
+| `w` / `b`, Tab / Shift+Tab | Select next / previous link or field |
+| `<` / `>` | Select the first / last link or field on screen |
+| Enter | Open the selected link, edit a text field, open a select list, click a button or checkbox |
+| `/` | Find in the page |
+| `n` / `N` | Next / previous match |
+| `y` | Copy the selected link's URL |
+| `Y` | Copy the page URL |
+| `?` | Full-screen help; any key closes it |
+| Esc | Cancel a load or download, close an edit line, clear search highlights |
 
-Shift+kéo chuột để bôi đen chữ.
+In an edit line: `←` / `→` move, Ctrl+`←` / `→` move by word, Home / End, Delete, Backspace,
+Ctrl+Backspace deletes a word. In a text field's edit line, Enter submits the form, Tab keeps the
+text and selects the next link or field, Esc cancels. In a select list, `j` / `k` or `↓` / `↑`
+move, Enter picks, Esc cancels.
 
-## Giới hạn
+Prompts: `Resend form? (y/n)` asks before a POST page is resent. A download asks for a path
+first; if the file exists, `Overwrite? y/n` follows (`n` opens an editable "Save as" line).
 
-- Bố cục không theo thiết kế của trang: không có cột cạnh nhau, thứ tự theo mã HTML.
-- Chưa có form, download, ảnh, nhiều tab.
-- Trang có JS lỗi trong Obscura thì vẫn lỗi.
+Mouse: the wheel scrolls, a click opens a link or field. Shift+drag selects text.
+
+## Limits
+
+No side-by-side columns (layout follows the HTML order), no images, no tabs, and some scripted
+sites do not work. See `docs/known-issues.md`.
+
+## Testing
+
+```
+cargo nextest run                      # unit and local tests
+cargo nextest run --run-ignored only   # real-site tests (network, slow)
+```
+
+## License
+
+Apache-2.0, see `LICENSE` and `NOTICE`.

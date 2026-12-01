@@ -11,3 +11,6 @@ Obscura changes are commits on the fork's `tbrowse` branch in `./obscura`; follo
 
 Run tests with `cargo nextest run`. Real-site tests are `#[ignore]`; run them with
 `cargo nextest run --run-ignored only`.
+
+Changing keys or user-visible behavior: update the README keys table and the `?`
+help (`HELP_PAGE` in `src/main.rs`) in the same commit.

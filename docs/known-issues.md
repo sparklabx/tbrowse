@@ -1,5 +1,14 @@
 # Known issues
 
+- **GitHub release "Show all" does nothing:** the click never reaches GitHub's handler (a React
+  boundary that never hydrates swallows it).
+- **Google search:** Google answers with a reCAPTCHA.
+- **DuckDuckGo HTML by GET:** bot check, so the address bar POSTs instead (works).
+- **DuckDuckGo JS site:** typing in its search box and pressing Enter does not search; use the
+  address bar.
+
+Details for whoever picks one up follow.
+
 ## GitHub release "Show all" does nothing
 
 Test: `github_release_show_all_assets` (`tests/real_sites.rs`). It fails: the ripgrep releases page
