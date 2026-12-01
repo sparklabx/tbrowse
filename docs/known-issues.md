@@ -43,3 +43,44 @@ Side note: pumping 40 `run_autonomous_event_loop_turn` calls (with sleeps) insid
 `cargo nextest run --run-ignored only --no-capture -E 'test(github_release_show_all_assets)'`
 (about 100 s). To find the boundary, walk back from the button to the preceding `<!--$-->`
 comment and read its `__reactFiber$*` key. The button itself has no fiber.
+
+## Google search: reCAPTCHA
+
+Google answers with a `/sorry/` reCAPTCHA after its JS challenge, even with an upstream full-stealth
+Obscura build. Parked on 2026-12-01; its real-site test was removed.
+
+## DuckDuckGo HTML: GET is blocked
+
+`https://html.duckduckgo.com/html/?q=…` and `lite.duckduckgo.com` answer Obscura with a "select all
+squares containing a duck" bot check, hence the address bar POSTs `q=…`.
+
+## DuckDuckGo JS site does not submit
+
+Test: `duckduckgo_search` (removed; it opened `https://duckduckgo.com/`, not the HTML site).
+It failed. Parked on 2026-12-01. Also, its icon-only submit button renders as nothing.
+
+### What was seen
+- The query box is a React-controlled `<textarea name=q>` in `form#searchbox_homepage`; its submit
+  button has only an `aria-label` and an icon, so it renders as nothing and has no cell.
+- After `Cmd::Fill { submit: true }` on the textarea, the page re-renders with the textarea
+  **empty** and the URL unchanged. The same happens with `submit: false`: the value is already
+  gone right after our `input` + `change` events, so something resets it (React's controlled-value
+  restore, or hydration finishing after the fill).
+- On a bare `Page` (no engine) the same native-setter + `input` + `change` keeps the value, and
+  `keydown` Enter is `defaultPrevented` by DuckDuckGo's own handler, which fires the form's `submit`
+  event. So the events are right; the difference is in the engine's page (timing against
+  hydration is the first suspect, the `currentTarget` preload shim was ruled out).
+- On two slower runs (loads over 30 s) the same test did navigate to
+  `/?ia=web&…&q=rust+programming+language`, probably through DuckDuckGo's pre-hydration Enter
+  handler. That page rendered empty after the 2 s settle; with a 15 s settle the results appear.
+  Opening a results URL directly gives the same empty first render.
+- After the failed submit, `Cmd::Redraw` sometimes got no answer for 60 s (the engine looked busy in
+  the page's own event loop).
+
+### Open question
+Why does the textarea lose the value after `input`/`change` in the engine but not on a bare page?
+Then: does Enter in the textarea reach React's handler, and does the resulting scripted search finish
+inside `SETTLE_MS`?
+
+### Reproduce
+The test is gone. Open `https://duckduckgo.com/` in the engine, `Cmd::Fill` the query box with submit, and read the page.

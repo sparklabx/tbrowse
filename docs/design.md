@@ -103,16 +103,44 @@ Priority: speed over beauty.
   Tab/Shift+Tab to select links and fields, and Enter to activate. Mouse
   clicks are covered under "UX". Each cell records the id of the link or field
   it belongs to, so a click is a lookup.
-- **Forms:** links-style. Enter on a field opens a bottom edit line. Nothing
-  runs while you type. On commit we set the value through the native value
-  setter (so React-controlled inputs accept it), then fire `input` and
-  `change`. One settle, one render.
+- **Forms:** links-style. Fields render in the page, each a clickable cell run:
+  text-like inputs `[value____]` (width `size`, else 20, capped to the line;
+  password shows `*`), checkbox `[x]`/`[ ]`, radio `(*)`/`( )`, buttons
+  `[ label ]` (label: `value`, then `title`, then `alt`, then Submit/Reset),
+  select `[selected text ▾]`. A `<textarea>` is not a field. Hidden inputs show
+  nothing. Live form state (what scripts or the reader set) is shown, not the
+  attribute. Enter or a click: checkboxes, radios and buttons get a real
+  `.click()`; text fields open the bottom edit line with the
+  current value; a select opens a full-screen option list (j/k/↑/↓, Enter
+  picks, Esc cancels). Nothing runs while you type. In a field Enter
+  commits and submits, Tab commits and selects the next link or field (like
+  Chrome, the text stays), Esc cancels.
+  `Cmd::Fill { nid, value, submit }` commits: we set the value through the
+  native value setter (so React-controlled inputs accept it), then fire
+  `input` and `change`. With `submit` we fire `keydown`, `keypress`, `keyup`
+  for Enter; if keydown or keypress was `defaultPrevented` we stop. Otherwise
+  implicit submission as in the HTML spec: click the form's first submit button
+  unless disabled; with no submit button, `form.requestSubmit()` if the form has
+  exactly one text-like field; else nothing. Then the same tail as a click
+  (take the queued navigation, or settle and render), once. During a load a
+  Fill is dropped like a non-link click. `Event::Page` carries a `fields` map
+  (kind, value, select options) for the UI. Not built: placeholders, disabled
+  fields, multi-select, file inputs, contenteditable, a multi-line editor,
+  autocomplete.
 - **Back / Forward:** the laid-out lines of the last 10 pages are cached, so
   Back is instant. The engine reloads that page in the background, then shows
   the fresh page (the cached links point into the old DOM). Each history entry
   stores its scroll line, and Back/Forward restore it. If the reloaded layout
-  shifted, it lands on the same line number. Entries hold URLs, not requests: a
-  page that came from a POST reloads as a GET, with no resubmit prompt.
+  shifted, it lands on the same line number. A POST page's entry also keeps the
+  method and body, and Back/Forward onto it never resends silently: it moves in
+  history at once, shows the cached lines with links and fields off (their ids
+  point into the DOM of the page we left), and asks `Resend form? (y/n)`. `y`
+  re-POSTs; `n` or Esc stays on the cached copy (`cached copy — r to resend`).
+  While a cached copy shows, `r` asks again, and clicks, scroll batches and
+  resizes leave the loaded DOM alone. Chrome would re-render from its cache;
+  Obscura can't load HTML, so that needs a fork patch (deferred). A cold
+  `Cmd::Search` first loads the form page without a history entry (a cold POST
+  gets DuckDuckGo's bot check).
   A `#section` jump adds an entry with the same URL and a different line; Back
   from it only scrolls, with no reload. Forward mirrors Back: entries are
   pushed on Back and cleared on any new navigation. The blank start page is not
@@ -154,7 +182,7 @@ Priority: speed over beauty.
 | Key | Action |
 |---|---|
 | `q` / Ctrl+Q | Quit |
-| `g` | Go-to line, prefilled with the current URL |
+| `g` | Go-to line, prefilled with the current URL. Like Chrome's address bar: a URL or existing path opens; text with whitespace, or without a `.` (other than `localhost[:port]`), is a search; a leading `?` forces a search (`?` alone does nothing). A search is a POST of `q=…` to `https://html.duckduckgo.com/html/` (its GET results are a bot check). No other engine. |
 | `r` | Redraw from the current DOM |
 | `h` / `←` / Backspace | Back |
 | `l` / `→` | Forward |
@@ -162,7 +190,10 @@ Priority: speed over beauty.
 | Space / PageDown, PageUp | Scroll one screen |
 | Home / End | Top / bottom |
 | Tab / Shift+Tab | Cycle links and fields |
-| Enter | Activate |
+| Enter | Activate: open a link, click a button/checkbox/radio, edit a text field, open a select's list |
+| In a field's edit line | Enter submits, Tab keeps the text and selects the next link or field, Esc cancels |
+| In a select list | `j`/`↓`, `k`/`↑` move, Enter picks, Esc cancels |
+| At `Resend form? (y/n)` | `y` resends, `n` / Esc keeps the cached copy; other keys, Enter included, are ignored |
 | Esc | Cancel a load, a download or an edit line; clear search highlights |
 | `/`, `n` / `N` | In-page search, next / previous match |
 | `?` | Full-screen help, any key closes it. The one-line help in the status bar stays |
@@ -177,7 +208,7 @@ Priority: speed over beauty.
   starting with `about:` is used as typed. An existing path on disk becomes
   `file://<absolute>`. Anything else gets `https://`. `tbrowse` with no
   argument opens an empty go-to line.
-- **Edit line:** shared by `g`, `/`, and later form fields. `←`/`→` move
+- **Edit line:** shared by `g`, `/`, and form fields. `←`/`→` move
   the cursor, Ctrl+`←`/`→` move a word, Ctrl+Backspace deletes the word before
   the cursor. A word stops at URL punctuation `/ . ? & = - _ :` and space, so
   on `https://github.com/foo/bar` it removes `bar`, then `/`, then `foo`.
@@ -204,7 +235,7 @@ Priority: speed over beauty.
 |---|---|---|
 | Layout | HTML snippet → expected lines. Parse with `obscura-dom`, no V8. | `cargo test` |
 | Engine | Local HTML in the real engine: click → settle → assert text | `cargo nextest run` (preferred: a process per test isolates crashes and global state) |
-| Real sites | `#[ignore]` smoke tests with loose asserts. Covers GitHub releases assets (open an "Assets" section) and the GitHub org repo link. Google and DuckDuckGo search (type a query, submit, see results; a Google bot check counts as a pass) come with Forms. | `cargo nextest run --run-ignored only` |
+| Real sites | `#[ignore]` smoke tests with loose asserts. Covers GitHub releases assets (open an "Assets" section) and the GitHub org repo link. DuckDuckGo HTML search (`duckduckgo_html_search`: type a query in the page's box; `duckduckgo_address_bar_search_next_and_back`: `Cmd::Search`, Next, Back). | `cargo nextest run --run-ignored only` |
 
 ## Milestones
 
@@ -215,7 +246,10 @@ Priority: speed over beauty.
    during a load, one-click open, Forward, scroll restore, `#section` jumps,
    edit line, in-page search, `y`/`Y`, `?` help. Clicks get early render too.
 3. **Downloads (done):** see the Downloads paragraph under JS and interaction.
-4. **Forms,** including the Google and DuckDuckGo real-site search tests.
+4. **DuckDuckGo search (address bar + the form parts DuckDuckGo HTML uses):**
+   see the Forms paragraph under JS and interaction and the address-bar rule
+   under "UX". Google and DuckDuckGo's JS site are parked, see
+   `docs/known-issues.md`.
 
 ## Build
 

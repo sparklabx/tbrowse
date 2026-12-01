@@ -127,3 +127,59 @@ fn github_release_asset_rows_join_and_layout_is_fast() {
         lines.iter().filter(|l| l.text.contains("ripgrep-")).take(5).map(|l| &l.text).collect::<Vec<_>>());
     assert!(layout_ms < Duration::from_millis(20), "layout took {layout_ms:?}");
 }
+
+/// Open `url`, type `query` into the first text field and press Enter; the URL and lines of the page that follows.
+fn search(url: &str, query: &str) -> (String, Vec<Line>) {
+    use tbrowse::layout::Field;
+    let e = Engine::spawn(100);
+    e.send(Cmd::Open(url.into()));
+    let end = Instant::now() + Duration::from_secs(60);
+    let wait_page = |what: &str| loop {
+        match e.events.recv_timeout(end.saturating_duration_since(Instant::now())).unwrap_or_else(|_| panic!("no page {what}")) {
+            Event::Page { url, lines, fields, early: false, .. } => return (url, lines, fields),
+            Event::Error(err) => panic!("{err}"),
+            _ => {}
+        }
+    };
+    let (_, lines, fields) = wait_page("on open");
+    let nid = lines.iter().flat_map(|l| l.links.iter().flatten()).find(|id| matches!(fields.get(id), Some(Field::Text(_)))).copied()
+        .unwrap_or_else(|| panic!("no text field; lines: {:?}", lines.iter().map(|l| &l.text).take(20).collect::<Vec<_>>()));
+    e.send(Cmd::Fill { nid, value: query.into(), submit: true });
+    let (now, lines, _) = wait_page("after submit");
+    (now, lines)
+}
+
+#[test]
+#[ignore]
+fn duckduckgo_html_search() {
+    let (url, lines) = search("https://html.duckduckgo.com/html/", "rust programming language");
+    println!("{url}\n{:?}", lines.iter().map(|l| &l.text).take(30).collect::<Vec<_>>());
+    assert!(lines.iter().any(|l| l.text.contains("rust-lang.org")), "no results: {url}");
+}
+
+#[test]
+#[ignore]
+fn duckduckgo_address_bar_search_next_and_back() {
+    let e = Engine::spawn(100);
+    let page = |what: &str| next_page(&e, Duration::from_secs(60)).unwrap_or_else(|| panic!("no page {what}"));
+    let dump = |lines: &[Line]| lines.iter().map(|l| l.text.clone()).take(30).collect::<Vec<_>>();
+    e.send(Cmd::Search("rust programming language".into()));
+    let first = page("for the search");
+    assert!(first.iter().any(|l| l.text.contains("rust-lang.org")), "no results: {:?}", dump(&first));
+    let next = first.iter().find(|l| l.text.contains("[ Next ]")).and_then(|l| l.links.iter().flatten().next().copied())
+        .unwrap_or_else(|| panic!("no Next button: {:?}", dump(&first)));
+    e.send(Cmd::Click(next));
+    let second = page("after Next");
+    assert!(second.iter().any(|l| l.text.contains("[ Previous ]")) && second != first, "not a second results page: {:?}", dump(&second));
+    // leave DuckDuckGo, so the resend comes from another site's page
+    e.send(Cmd::Open("https://example.com/".into()));
+    page("example.com");
+    e.send(Cmd::Back);
+    // Back onto a POST page shows the cached copy and asks; yes resends it
+    let cached = next_page(&e, Duration::from_secs(10)).unwrap_or_else(|| panic!("Back sent no page"));
+    assert!(cached.iter().any(|l| l.text.contains("[ Previous ]")) && cached.iter().all(|l| l.links.iter().all(Option::is_none)), "cached copy: {:?}", dump(&cached));
+    e.send(Cmd::Resend);
+    let back = page("after resend");
+    println!("after resend: {:?}", dump(&back));
+    assert!(back.iter().any(|l| l.text.contains("[ Previous ]")) && back.iter().any(|l| l.links.iter().any(Option::is_some)), "resend lost the results: {:?}", dump(&back));
+}

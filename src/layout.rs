@@ -17,6 +17,65 @@ pub struct Line {
     pub anchors: Vec<String>,
 }
 
+/// A field the reader edits in the bottom line. Checkboxes, radios and buttons have none: they just click.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Field {
+    Text(String),
+    Password(String),
+    /// (text, value) of each option and the selected one.
+    Select { options: Vec<(String, String)>, selected: usize },
+}
+
+fn attr(dom: &DomTree, id: NodeId, name: &str) -> Option<String> {
+    dom.with_node(id, |n| n.get_attribute(name).map(str::to_string)).flatten()
+}
+
+fn tag_of(dom: &DomTree, id: NodeId) -> String {
+    dom.with_node(id, |n| n.as_element().map(|q| q.local.to_string())).flatten().unwrap_or_default()
+}
+
+/// The live value (set by scripts or the reader) wins over the `value` attribute.
+fn value_of(dom: &DomTree, id: NodeId) -> String {
+    dom.form_control_state(id).and_then(|s| s.value).or_else(|| attr(dom, id, "value")).unwrap_or_default()
+}
+
+pub fn field(dom: &DomTree, id: NodeId) -> Option<Field> {
+    match tag_of(dom, id).as_str() {
+        "select" => {
+            let opts: Vec<NodeId> = dom.descendants(id).into_iter().filter(|&o| tag_of(dom, o) == "option").collect();
+            let options = opts.iter().map(|&o| {
+                let text = dom.text_content(o).split_whitespace().collect::<Vec<_>>().join(" ");
+                (text.clone(), attr(dom, o, "value").unwrap_or(text))
+            }).collect();
+            let selected = opts.iter().position(|&o| attr(dom, o, "selected").is_some()).unwrap_or(0);
+            Some(Field::Select { options, selected })
+        }
+        "input" => match input_type(dom, id).as_str() {
+            "checkbox" | "radio" | "submit" | "button" | "reset" | "image" | "hidden" => None,
+            "password" => Some(Field::Password(value_of(dom, id))),
+            _ => Some(Field::Text(value_of(dom, id))),
+        },
+        _ => None,
+    }
+}
+
+fn input_type(dom: &DomTree, id: NodeId) -> String {
+    attr(dom, id, "type").unwrap_or_default().to_ascii_lowercase()
+}
+
+/// `s` cut or padded with `_` to `n` cells.
+fn fit(s: &str, n: usize) -> String {
+    let mut out = String::new();
+    let mut w = 0;
+    for c in s.chars() {
+        let cw = c.width().unwrap_or(0);
+        if w + cw > n { break }
+        out.push(c);
+        w += cw;
+    }
+    out + &"_".repeat(n - w)
+}
+
 pub fn layout(dom: &DomTree, styles: &HashMap<NodeId, AccessibilityStyle>, width: usize) -> Vec<Line> {
     let mut l = Layout::new(dom, styles, width);
     l.walk(dom.document(), false);
@@ -93,6 +152,10 @@ impl<'a> Layout<'a> {
         if style.is_some_and(|s| s.display_none) { return }
         let hidden = style.and_then(|s| s.visibility_hidden).unwrap_or(hidden);
         self.anchors.extend(anchors);
+        if matches!(tag.as_str(), "input" | "select") {
+            if !hidden { self.control(id) }
+            return;
+        }
 
         // computed display wins; the tag list is only the fallback when there is no style
         let block = style.map_or_else(|| BLOCK.contains(&tag.as_str()), |s| !s.inline);
@@ -149,6 +212,39 @@ impl<'a> Layout<'a> {
         self.link = saved_link;
         if block { self.flush() }
         if spaced { self.blank = true }
+    }
+
+    /// A form control as one clickable cell run: `[value___]`, `[x]`, `(*)`, `[ Search ]`, `[option ▾]`.
+    fn control(&mut self, id: NodeId) {
+        let a = |name| attr(self.dom, id, name).filter(|v| !v.is_empty());
+        let text = match field(self.dom, id) {
+            Some(f @ (Field::Text(_) | Field::Password(_))) => {
+                let size = a("size").and_then(|s| s.parse().ok()).filter(|&n| n > 0).unwrap_or(20);
+                let shown = match f { Field::Password(v) => "*".repeat(v.chars().count()), Field::Text(v) => v, _ => unreachable!() };
+                format!("[{}]", fit(&shown, size.min(self.width.saturating_sub(2)).max(1)))
+            }
+            Some(Field::Select { options, selected }) => {
+                format!("[{} ▾]", options.get(selected).map_or("", |o| o.0.as_str()))
+            }
+            None => {
+                let ty = input_type(self.dom, id);
+                let checked = self.dom.form_control_checked(id).unwrap_or_else(|| attr(self.dom, id, "checked").is_some());
+                match ty.as_str() {
+                    "hidden" => return,
+                    "checkbox" => (if checked { "[x]" } else { "[ ]" }).into(),
+                    "radio" => (if checked { "(*)" } else { "( )" }).into(),
+                    _ => {
+                        let kind = if ty == "reset" { "Reset" } else { "Submit" };
+                        let label = a("value").or_else(|| a("title")).or_else(|| a("alt")).unwrap_or_else(|| kind.into());
+                        format!("[ {label} ]")
+                    }
+                }
+            }
+        };
+        let saved = self.link;
+        self.link = Some(id);
+        self.word(&text);
+        self.link = saved;
     }
 
     /// Flex row whose items each fit on one line: join them on the flow, two spaces apart,

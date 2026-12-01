@@ -624,3 +624,213 @@ fn cancel_mid_download_leaves_no_part_file() {
     wait(&e, page_event);
     assert!(files(&dir).is_empty(), "{:?}", files(&dir));
 }
+
+// ---- forms
+
+fn html(body: &str) -> Resp {
+    resp(&[("Content-Type", "text/html")], body)
+}
+
+/// The first cell id on the first line containing `needle`.
+fn control(lines: &[tbrowse::layout::Line], needle: &str) -> obscura_dom::NodeId {
+    lines.iter().find(|l| l.text.contains(needle)).and_then(|l| l.links.iter().flatten().next().copied()).expect("control cell")
+}
+
+fn page_url_and_text(e: &Engine) -> (String, Vec<String>) {
+    match wait(e, page_event) {
+        Event::Page { url, lines, .. } => (url, lines.into_iter().map(|l| l.text).collect()),
+        _ => unreachable!(),
+    }
+}
+
+fn fill(e: &Engine, lines: &[tbrowse::layout::Line], needle: &str, value: &str, submit: bool) {
+    e.send(Cmd::Fill { nid: control(lines, needle), value: value.into(), submit });
+}
+
+#[test]
+fn fill_and_submit_with_a_submit_button_navigates() {
+    let base = serve(vec![
+        ("/", html(r#"<form action="/s"><div><input name=q></div><div><input type=submit value=Go></div></form>"#)),
+        ("/s?q=hello+world", html("<p>results</p>")),
+    ]);
+    let e = Engine::spawn(80);
+    e.send(Cmd::Open(format!("{base}/")));
+    let lines = page_lines(&e);
+    fill(&e, &lines, "[___", "hello world", true);
+    let (url, text) = page_url_and_text(&e);
+    assert_eq!((url, text), (format!("{base}/s?q=hello+world"), vec!["results".to_string()]));
+}
+
+#[test]
+fn fill_and_submit_without_a_button_submits_a_lone_text_field() {
+    let base = serve(vec![
+        ("/", html(r#"<form action="/s"><input name=q></form>"#)),
+        ("/s?q=x", html("<p>results</p>")),
+    ]);
+    let e = Engine::spawn(80);
+    e.send(Cmd::Open(format!("{base}/")));
+    let lines = page_lines(&e);
+    fill(&e, &lines, "[___", "x", true);
+    assert_eq!(page_text(&e), ["results"]);
+}
+
+#[test]
+fn two_fields_and_no_button_do_not_submit() {
+    let base = serve(vec![("/", html(r#"<form action="/s"><div><input name=q></div><div><input name=r></div></form>"#))]);
+    let e = Engine::spawn(80);
+    e.send(Cmd::Open(format!("{base}/")));
+    let lines = page_lines(&e);
+    fill(&e, &lines, "[___", "x", true);
+    let (url, _) = page_url_and_text(&e);
+    assert_eq!(url, format!("{base}/"));
+}
+
+#[test]
+fn prevent_default_on_keydown_stops_the_submit() {
+    let base = serve(vec![
+        ("/", html(r#"<form action="/s"><div><input name=q onkeydown="event.preventDefault()"></div><div><input type=submit></div></form>"#)),
+        ("/s?q=x", html("<p>results</p>")),
+    ]);
+    let e = Engine::spawn(80);
+    e.send(Cmd::Open(format!("{base}/")));
+    let lines = page_lines(&e);
+    fill(&e, &lines, "[___", "x", true);
+    let (url, text) = page_url_and_text(&e);
+    assert_eq!(url, format!("{base}/"));
+    assert!(text[0].starts_with("[x_"), "{text:?}");
+}
+
+#[test]
+fn fill_uses_the_native_setter_and_fires_input_then_change() {
+    // like React's value tracker: the instance setter records the value, so a change looks like none to it
+    let url = page_file("native.html", r#"<input id=q><p id=out>idle</p><script>
+        const q = document.getElementById('q'), d = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+        let tracked = '', log = [];
+        Object.defineProperty(q, 'value', { get() { return d.get.call(this) }, set(v) { tracked = v; d.set.call(this, v) } });
+        q.addEventListener('input', () => log.push(d.get.call(q) !== tracked ? 'input:seen' : 'input:swallowed'));
+        q.addEventListener('change', () => { log.push('change'); document.getElementById('out').textContent = log.join(' ') });
+    </script>"#);
+    let e = Engine::spawn(80);
+    e.send(Cmd::Open(url));
+    let lines = page_lines(&e);
+    fill(&e, &lines, "[___", "typed", false);
+    assert_eq!(page_text(&e), ["[typed_______________]", "", "input:seen change"]);
+}
+
+#[test]
+fn fill_without_submit_rerenders_with_the_value() {
+    let base = serve(vec![("/", html(r#"<form action="/s"><input name=q><input type=submit></form>"#))]);
+    let e = Engine::spawn(80);
+    e.send(Cmd::Open(format!("{base}/")));
+    let lines = page_lines(&e);
+    fill(&e, &lines, "[___", "kept", false);
+    let (url, text) = page_url_and_text(&e);
+    assert_eq!((url, text[0].as_str()), (format!("{base}/"), "[kept________________][ Submit ]"));
+}
+
+#[test]
+fn select_fill_changes_the_selection_and_fires_change() {
+    let url = page_file("select.html", r#"<select id=s><option value=a>Apple</option><option value=b>Berry</option></select>
+        <p id=out>none</p><script>s.onchange = () => out.textContent = 'changed ' + s.value</script>"#);
+    let e = Engine::spawn(80);
+    e.send(Cmd::Open(url));
+    let lines = page_lines(&e);
+    fill(&e, &lines, "▾", "b", false);
+    assert_eq!(page_text(&e), ["[Berry ▾]", "", "changed b"]);
+}
+
+#[test]
+fn clicking_a_checkbox_toggles_it() {
+    let url = page_file("check.html", "<input type=checkbox>");
+    let e = Engine::spawn(80);
+    e.send(Cmd::Open(url));
+    let lines = page_lines(&e);
+    assert_eq!(lines[0].text, "[ ]");
+    e.send(Cmd::Click(control(&lines, "[ ]")));
+    assert_eq!(page_text(&e), ["[x]"]);
+}
+
+/// GET `/` is a form posting q=one; every POST to `/s` answers "result <body>" with a link and a form posting q=two.
+/// Returns the base URL and the POST bodies received so far.
+fn post_site() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use std::io::{Read, Write};
+    std::env::set_var("OBSCURA_ALLOW_PRIVATE_NETWORK", "1");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let bodies = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+    let seen = bodies.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let (mut stream, seen) = (stream.unwrap(), seen.clone());
+            std::thread::spawn(move || {
+                let mut req = vec![];
+                let mut buf = [0u8; 1024];
+                let head_end = loop {
+                    if let Some(i) = req.windows(4).position(|w| w == b"\r\n\r\n") { break i + 4 }
+                    match stream.read(&mut buf) {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => req.extend_from_slice(&buf[..n]),
+                    }
+                };
+                let head = String::from_utf8_lossy(&req[..head_end]).to_string();
+                let len: usize = head.lines().find_map(|l| l.to_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse().unwrap())).unwrap_or(0);
+                while req.len() < head_end + len {
+                    match stream.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => req.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let body = String::from_utf8_lossy(&req[head_end..]).to_string();
+                let html = if head.starts_with("POST /s") {
+                    seen.lock().unwrap().push(body.clone());
+                    format!("result {body} <a href=\"/\">home</a> <form method=post action=/s><input type=hidden name=q value=two><button>Next</button></form>")
+                } else {
+                    "<form method=post action=/s><input type=hidden name=q value=one><button>Go</button></form>".into()
+                };
+                let _ = stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}", html.len()).as_bytes());
+            });
+        }
+    });
+    (base, bodies)
+}
+
+/// Open `/`, submit to result q=one, then its Next to result q=two, then Back: the cached q=one copy and the resend ask.
+fn back_to_a_post_page(e: &Engine, base: String) {
+    e.send(Cmd::Open(base));
+    e.send(Cmd::Click(control(&page_lines(e), "Go")));
+    let one = page_lines(e);
+    assert!(one[0].text.contains("result q=one"));
+    e.send(Cmd::Click(control(&one, "Next")));
+    assert!(page_text(e)[0].contains("result q=two"));
+    e.send(Cmd::Back);
+    match wait(e, page_event) {
+        Event::Page { lines, links, fields, .. } => {
+            assert!(lines[0].text.contains("result q=one"));
+            assert!(links.is_empty() && fields.is_empty() && lines.iter().all(|l| l.links.iter().all(Option::is_none)));
+        }
+        _ => unreachable!(),
+    }
+    wait(e, |ev| matches!(ev, Event::Resend));
+}
+
+#[test]
+fn back_to_a_post_page_shows_a_cached_copy_and_resends_on_yes() {
+    let (base, bodies) = post_site();
+    let e = Engine::spawn(80);
+    back_to_a_post_page(&e, base);
+    assert_eq!(*bodies.lock().unwrap(), ["q=one", "q=two"]);
+    e.send(Cmd::Resend);
+    let fresh = page_lines(&e);
+    assert!(fresh[0].text.contains("result q=one") && fresh.iter().any(|l| l.links.iter().any(Option::is_some)));
+    assert_eq!(*bodies.lock().unwrap(), ["q=one", "q=two", "q=one"]);
+}
+
+#[test]
+fn back_to_a_post_page_sends_nothing_without_a_yes() {
+    let (base, bodies) = post_site();
+    let e = Engine::spawn(80);
+    back_to_a_post_page(&e, base);
+    e.send(Cmd::Redraw); // asks again instead of drawing the loaded DOM
+    wait(&e, |ev| matches!(ev, Event::Resend));
+    assert_eq!(*bodies.lock().unwrap(), ["q=one", "q=two"]);
+}

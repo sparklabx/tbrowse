@@ -154,3 +154,54 @@ fn anchors_land_on_the_line_where_the_element_starts() {
     assert_eq!(at("cell"), Some(8));
     assert_eq!(at("missing"), None);
 }
+
+// ---- form controls
+
+fn field_lines(html: &str, width: usize) -> Vec<String> {
+    text(html, width)
+}
+
+#[test]
+fn text_inputs_show_value_padded_to_size() {
+    assert_eq!(field_lines(r#"<input value="hi"> <input size=5 value="abcdefgh"> <input type=search>"#, 80),
+        ["[hi__________________] [abcde] [____________________]"]);
+    // capped to fit the line
+    assert_eq!(field_lines(r#"<input size=50>"#, 12), ["[__________]"]);
+}
+
+#[test]
+fn password_masks_and_hidden_is_skipped() {
+    assert_eq!(field_lines(r#"<input type=password size=6 value="abc"><input type=hidden value="secret">"#, 80), ["[***___]"]);
+}
+
+#[test]
+fn checkbox_and_radio_show_state() {
+    assert_eq!(field_lines(r#"<input type=checkbox checked><input type=checkbox><input type=radio checked><input type=radio>"#, 80),
+        ["[x][ ](*)( )"]);
+}
+
+#[test]
+fn buttons_label_from_value_then_title_then_alt_then_default() {
+    assert_eq!(field_lines(
+        r#"<input type=submit value="Go"> <input type=submit value="" title="Search"> <input type=image alt="Pic"> <input type=submit> <input type=reset> <input type=button title="T">"#, 80),
+        ["[ Go ] [ Search ] [ Pic ] [ Submit ] [ Reset ] [ T ]"]);
+}
+
+#[test]
+fn select_shows_the_selected_option() {
+    assert_eq!(field_lines(r#"<select><option>one</option><option selected> two  x </option></select>"#, 80), ["[two x ▾]"]);
+    assert_eq!(field_lines(r#"<select><option>one</option><option>two</option></select>"#, 80), ["[one ▾]"]);
+}
+
+#[test]
+fn live_form_state_beats_attributes_and_cells_are_clickable() {
+    let dom = parse_html(r#"<input id=a value="old"><input id=c type=checkbox checked>"#);
+    let (a, c) = (by_id(&dom, "a"), by_id(&dom, "c"));
+    dom.update_form_control_state(a, |s| s.value = Some("new".into()));
+    dom.update_form_control_state(c, |s| s.checked = Some(false));
+    let line = &layout(&dom, &HashMap::new(), 80)[0];
+    assert_eq!(line.text, "[new_________________][ ]");
+    assert_eq!(line.links[1], Some(a));
+    assert_eq!(line.links[22], Some(c));
+    assert_eq!(line.links[0..22].iter().filter(|l| **l == Some(a)).count(), 22);
+}

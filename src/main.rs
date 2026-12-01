@@ -9,11 +9,11 @@ use std::io::{stdout, Write};
 use std::time::Duration;
 use tbrowse::edit::Edit;
 use tbrowse::engine::{Cmd, Engine, Event};
-use tbrowse::layout::Line;
+use tbrowse::layout::{Field, Line};
 use tbrowse::search::{find, Match};
 use unicode_width::UnicodeWidthChar;
 
-const HELP: &str = "g go  / find  Tab/Enter links  h/l back/forward  y copy  ? help  Esc cancel  Ctrl+Q quit";
+const HELP: &str = "g go  / find  Tab/Enter links+fields  h/l back/forward  y copy  ? help  Esc cancel  Ctrl+Q quit";
 
 /// The full-screen `?` help; the same keys as the table in docs/design.md.
 const HELP_PAGE: &[&str] = &[
@@ -29,7 +29,7 @@ const HELP_PAGE: &[&str] = &[
     "PageUp                Scroll one screen up",
     "Home / End            Top / bottom",
     "Tab / Shift+Tab       Select next / previous link or field",
-    "Enter                 Open the selected link",
+    "Enter                 Open the selected link, edit the selected field, toggle a checkbox",
     "Esc                   Cancel a load, close an edit line, clear search highlights",
     "/                     Find in the page",
     "n / N                 Next / previous match",
@@ -37,16 +37,31 @@ const HELP_PAGE: &[&str] = &[
     "Y                     Copy the page URL",
     "?                     This help",
     "",
-    "Mouse: the wheel scrolls, a click opens a link, Shift+drag selects text.",
+    "Mouse: the wheel scrolls, a click opens a link or field, Shift+drag selects text.",
+    "",
+    "In a field's edit line",
+    "Enter                 Submit the form",
+    "Tab                   Keep the text and select the next link or field",
+    "Esc                   Cancel",
+    "In a select list: j/k or Up/Down move, Enter picks, Esc cancels.",
     "",
     "Any key closes this help.",
 ];
 
-/// The bottom edit line: `g` (go to), `/` (find), or Save as (every download asks first, and again when the reader said n to an overwrite).
+/// The bottom edit line: `g` (go to), `/` (find), Save as (every download asks first, and again when the reader said n to an overwrite),
+/// or a text field (`field`: its node and kind).
 struct Prompt {
     search: bool,
     save: bool,
+    field: Option<(NodeId, Field)>,
     edit: Edit,
+}
+
+/// The full-screen option list of a select: its node, the options and the cursor.
+struct Select {
+    nid: NodeId,
+    options: Vec<(String, String)>,
+    at: usize,
 }
 
 struct Ui {
@@ -54,6 +69,8 @@ struct Ui {
     lines: Vec<Line>,
     /// Absolute URL of each link in `lines`.
     links: HashMap<NodeId, String>,
+    /// The text fields and selects in `lines`.
+    fields: HashMap<NodeId, Field>,
     url: String,
     top: usize,
     focus: Option<NodeId>,
@@ -65,11 +82,14 @@ struct Ui {
     prompt: Option<Prompt>,
     /// The file a download would replace, while the reader answers "Overwrite? y/n".
     exists: Option<String>,
+    /// Answering "Resend form? (y/n)": only y, n and Esc count.
+    resend: bool,
     /// Search matches in `lines` and the one jumped to last; cleared with the next page.
     query: String,
     matches: Vec<Match>,
     current: usize,
     help: bool,
+    select: Option<Select>,
     drawn: Vec<String>,
     size: (u16, u16),
 }
@@ -79,12 +99,12 @@ fn main() -> std::io::Result<()> {
     let size = terminal::size()?;
     let engine = Engine::spawn(size.0 as usize);
     let mut ui = Ui {
-        engine, lines: vec![], links: HashMap::new(), url: String::new(), top: 0, focus: None, early: false, loading: false,
-        status: HELP.into(), prompt: None, exists: None, query: String::new(), matches: vec![], current: 0, help: false, drawn: vec![], size,
+        engine, lines: vec![], links: HashMap::new(), fields: HashMap::new(), url: String::new(), top: 0, focus: None, early: false, loading: false,
+        status: HELP.into(), prompt: None, exists: None, resend: false, query: String::new(), matches: vec![], current: 0, help: false, select: None, drawn: vec![], size,
     };
     match start {
-        Some(u) => ui.engine.send(Cmd::Open(normalize(&u))),
-        None => ui.prompt = Some(Prompt { search: false, save: false, edit: Edit::default() }),
+        Some(u) => if let Some(c) = command(&u) { ui.engine.send(c) },
+        None => ui.prompt = Some(Prompt { search: false, save: false, field: None, edit: Edit::default() }),
     }
     terminal::enable_raw_mode()?;
     execute!(stdout(), terminal::EnterAlternateScreen, event::EnableMouseCapture, cursor::Hide)?;
@@ -94,13 +114,41 @@ fn main() -> std::io::Result<()> {
     r
 }
 
-/// A bare path opens a local file, anything else without a scheme gets https.
-fn normalize(input: &str) -> String {
+/// What the address bar asks for, like Chrome: a leading `?` forces a search (nothing after it: no request);
+/// a URL or an existing path opens; text with whitespace, or without a `.` (other than `localhost[:port]`), searches;
+/// anything else gets https.
+fn command(input: &str) -> Option<Cmd> {
     let input = input.trim();
-    if input.contains("://") || input.starts_with("about:") { return input.into() }
-    match std::fs::canonicalize(input) {
-        Ok(p) => format!("file://{}", p.display()),
-        Err(_) => format!("https://{input}"),
+    if let Some(q) = input.strip_prefix('?') {
+        let q = q.trim();
+        return (!q.is_empty()).then(|| Cmd::Search(q.into()));
+    }
+    if input.contains("://") || input.starts_with("about:") { return Some(Cmd::Open(input.into())) }
+    if let Ok(p) = std::fs::canonicalize(input) { return Some(Cmd::Open(format!("file://{}", p.display()))) }
+    let local = input == "localhost" || input.strip_prefix("localhost:").is_some_and(|p| p.parse::<u16>().is_ok());
+    if input.is_empty() { return None }
+    if input.contains(char::is_whitespace) || !(input.contains('.') || local) { return Some(Cmd::Search(input.into())) }
+    Some(Cmd::Open(format!("https://{input}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn is_open(i: &str, url: &str) -> bool { matches!(command(i), Some(Cmd::Open(u)) if u == url) }
+    fn is_search(i: &str, q: &str) -> bool { matches!(command(i), Some(Cmd::Search(s)) if s == q) }
+
+    #[test]
+    fn address_bar_opens_urls_and_searches_the_rest() {
+        assert!(is_open("example.com", "https://example.com"));
+        assert!(is_open("localhost:8080", "https://localhost:8080"));
+        assert!(is_open("https://x.y/z", "https://x.y/z"));
+        assert!(is_open("about:blank", "about:blank"));
+        assert!(is_search("rust programming", "rust programming"));
+        assert!(is_search("rust", "rust"));
+        assert!(is_search("?example.com", "example.com"));
+        assert!(is_search("? spaced query", "spaced query"));
+        assert!(command("?").is_none());
     }
 }
 
@@ -114,6 +162,17 @@ fn clip_right(s: &str, w: usize) -> String {
     s.chars().scan(0, |n, c| { *n += c.width().unwrap_or(0); (*n <= w).then_some(c) }).collect()
 }
 
+/// Row `row` of the select list on a screen `h` rows high: a header, then the page of options holding the cursor.
+fn select_row(s: &Select, row: usize, h: usize) -> String {
+    if row == 0 { return "Pick an option: j/k or Up/Down move, Enter picks, Esc cancels".into() }
+    let per = h.saturating_sub(1).max(1);
+    let i = s.at / per * per + row - 1;
+    match s.options.get(i) {
+        Some((text, _)) => format!("{} {text}", if i == s.at { '>' } else { ' ' }),
+        None => String::new(),
+    }
+}
+
 fn text_width(s: &str) -> usize {
     s.chars().map(|c| c.width().unwrap_or(0)).sum()
 }
@@ -125,7 +184,7 @@ impl Ui {
             if event::poll(Duration::from_millis(50))? {
                 let quit = match event::read()? {
                     Term::Key(k) if k.kind != event::KeyEventKind::Release => self.key(k),
-                    Term::Mouse(m) if !self.help => {
+                    Term::Mouse(m) if !self.help && self.select.is_none() => {
                         match m.kind {
                             MouseEventKind::ScrollDown => self.scroll_by(3),
                             MouseEventKind::ScrollUp => self.scroll_by(-3),
@@ -155,7 +214,7 @@ impl Ui {
                         if self.prompt.as_ref().is_some_and(|p| p.save) { self.prompt = None }
                         self.status = format!("loading {url} … (Esc cancels)");
                     }
-                    Event::Page { url, title, lines, links, early, top } => {
+                    Event::Page { url, title, lines, links, fields, early, top } => {
                         if url != self.url { self.top = 0; self.focus = None }
                         if self.early { self.focus = None }
                         self.early = early;
@@ -164,6 +223,7 @@ impl Ui {
                         self.url = url;
                         self.lines = lines;
                         self.links = links;
+                        self.fields = fields;
                         self.matches.clear();
                         match top {
                             Some(t) => self.set_top(t),
@@ -181,7 +241,11 @@ impl Ui {
                         self.loading = false;
                         self.status = s;
                     }
-                    Event::SaveAs(path) => self.prompt = Some(Prompt { search: false, save: true, edit: Edit::new(path) }),
+                    Event::SaveAs(path) => self.prompt = Some(Prompt { search: false, save: true, field: None, edit: Edit::new(path) }),
+                    Event::Resend => {
+                        self.resend = true;
+                        self.status = "Resend form? (y/n)".into();
+                    }
                     Event::Exists(path) => {
                         self.status = format!("{path} exists. Overwrite? y/n");
                         self.exists = Some(path);
@@ -199,6 +263,33 @@ impl Ui {
             self.help = false;
             return false;
         }
+        if self.resend {
+            match k.code {
+                KeyCode::Char('y') => {
+                    self.resend = false;
+                    self.engine.send(Cmd::Resend);
+                }
+                KeyCode::Char('n') | KeyCode::Esc => {
+                    self.resend = false;
+                    self.status = "cached copy — r to resend".into();
+                }
+                _ => {}
+            }
+            return false;
+        }
+        if let Some(s) = &mut self.select {
+            match k.code {
+                KeyCode::Down | KeyCode::Char('j') => s.at = (s.at + 1).min(s.options.len() - 1),
+                KeyCode::Up | KeyCode::Char('k') => s.at = s.at.saturating_sub(1),
+                KeyCode::Enter => {
+                    let s = self.select.take().unwrap();
+                    self.fill(s.nid, s.options[s.at].1.clone(), false);
+                }
+                KeyCode::Esc => self.select = None,
+                _ => {}
+            }
+            return false;
+        }
         if let Some(path) = self.exists.clone() {
             match k.code {
                 KeyCode::Char('y') => {
@@ -207,7 +298,7 @@ impl Ui {
                 }
                 KeyCode::Char('n') => {
                     self.exists = None;
-                    self.prompt = Some(Prompt { search: false, save: true, edit: Edit::new(path) });
+                    self.prompt = Some(Prompt { search: false, save: true, field: None, edit: Edit::new(path) });
                 }
                 KeyCode::Esc => {
                     self.exists = None;
@@ -218,19 +309,32 @@ impl Ui {
             return false;
         }
         if let Some(p) = &mut self.prompt {
-            match k.code {
-                KeyCode::Enter => {
+            match (k.code, &p.field) {
+                (KeyCode::Enter | KeyCode::Tab, Some(_)) => {
+                    let submit = k.code == KeyCode::Enter;
+                    let p = self.prompt.take().unwrap();
+                    let (nid, was) = p.field.unwrap();
+                    // Chrome fires `change` only when the text changed
+                    if submit || !matches!(&was, Field::Text(v) | Field::Password(v) if *v == p.edit.text) {
+                        self.fill(nid, p.edit.text, submit);
+                    }
+                    if !submit { self.cycle(1) }
+                }
+                (KeyCode::Enter, _) => {
                     let p = self.prompt.take().unwrap();
                     if p.save {
                         self.engine.send(Cmd::Save { path: p.edit.text, overwrite: false });
                     } else if p.search {
                         self.search(p.edit.text);
                     } else {
-                        let url = normalize(&p.edit.text);
-                        if !url.ends_with("://") { self.engine.send(Cmd::Open(url)) }
+                        match command(&p.edit.text) {
+                            Some(Cmd::Open(url)) if url.ends_with("://") => {}
+                            Some(c) => self.engine.send(c),
+                            None => {}
+                        }
                     }
                 }
-                KeyCode::Esc => {
+                (KeyCode::Esc, _) => {
                     // the engine is waiting for a Save as answer
                     if p.save { self.engine.send(Cmd::Cancel) }
                     self.prompt = None;
@@ -246,8 +350,8 @@ impl Ui {
                 self.matches.clear(); // the query stays, so `n` brings them back (like less)
                 self.engine.send(Cmd::Cancel);
             }
-            KeyCode::Char('g') => self.prompt = Some(Prompt { search: false, save: false, edit: Edit::new(self.url.clone()) }),
-            KeyCode::Char('/') => self.prompt = Some(Prompt { search: true, save: false, edit: Edit::default() }),
+            KeyCode::Char('g') => self.prompt = Some(Prompt { search: false, save: false, field: None, edit: Edit::new(self.url.clone()) }),
+            KeyCode::Char('/') => self.prompt = Some(Prompt { search: true, save: false, field: None, edit: Edit::default() }),
             KeyCode::Char('n') => self.step(1),
             KeyCode::Char('N') => self.step(-1),
             KeyCode::Char('?') => self.help = true,
@@ -275,6 +379,18 @@ impl Ui {
     /// are about to change; anything else has to wait.
     fn activate(&mut self, nid: NodeId) {
         self.focus = Some(nid);
+        if let Some(f) = self.fields.get(&nid).cloned() {
+            match f {
+                _ if self.loading => self.status = "still loading — Esc first".into(),
+                Field::Select { options, selected } => {
+                    if !options.is_empty() { self.select = Some(Select { nid, options, at: selected }) }
+                }
+                Field::Text(ref v) | Field::Password(ref v) => {
+                    self.prompt = Some(Prompt { search: false, save: false, edit: Edit::new(v.clone()), field: Some((nid, f)) });
+                }
+            }
+            return;
+        }
         let href = self.links.get(&nid).cloned();
         match (self.loading, href) {
             (true, Some(href)) => {
@@ -288,6 +404,17 @@ impl Ui {
                 self.engine.send(Cmd::Click(nid));
             }
         }
+    }
+
+    /// Commit a field's value; the engine sets it like the reader typed it, and with `submit` presses Enter in it.
+    fn fill(&mut self, nid: NodeId, value: String, submit: bool) {
+        if self.loading {
+            self.status = "still loading — Esc first".into();
+            return;
+        }
+        self.loading = true;
+        self.status = if submit { "submitting… (Esc cancels)".into() } else { "updating… (Esc cancels)".into() };
+        self.engine.send(Cmd::Fill { nid, value, submit });
     }
 
     fn copy(&mut self, text: String) {
@@ -378,6 +505,8 @@ impl Ui {
         for row in 0..h {
             let s = if self.help {
                 clip_right(HELP_PAGE.get(row).copied().unwrap_or(""), w)
+            } else if let Some(sel) = &self.select {
+                clip_right(&select_row(sel, row, h), w)
             } else if row + 1 == h {
                 self.status_line(w)
             } else {
@@ -403,8 +532,18 @@ impl Ui {
 
     /// The edit line: the label and text on the bar, the cursor cell drawn unreversed.
     fn prompt_line(&self, p: &Prompt, w: usize) -> String {
-        let chars: Vec<char> = p.edit.text.chars().collect();
-        let before: String = (if p.search { "Find: " } else if p.save { "Save as: " } else { "Go to: " }).chars().chain(chars[..p.edit.cursor].iter().copied()).collect();
+        let shown = match &p.field {
+            Some((_, Field::Password(_))) => "*".repeat(p.edit.text.chars().count()),
+            _ => p.edit.text.clone(),
+        };
+        let chars: Vec<char> = shown.chars().collect();
+        let label = match &p.field {
+            Some(_) => "Field: ",
+            None if p.search => "Find: ",
+            None if p.save => "Save as: ",
+            None => "Go to: ",
+        };
+        let before: String = label.chars().chain(chars[..p.edit.cursor].iter().copied()).collect();
         let at = chars.get(p.edit.cursor).copied().unwrap_or(' ');
         let after: String = chars.iter().skip(p.edit.cursor + 1).collect();
         let before = clip_left(&before, w.saturating_sub(1));
