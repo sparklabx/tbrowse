@@ -1,6 +1,7 @@
 [package]
 name = "tbrowse"
 version = "0.1.0"
+license = "MIT"
 edition = "2021"
 description = "Terminal browser: Obscura (Rust + V8) renders the page, the terminal shows the pixels"
 
