@@ -1,20 +1,21 @@
 [package]
 name = "tbrowse"
-version = "0.1.0"
-license = "MIT"
+version = "0.2.0"
 edition = "2021"
-description = "Terminal browser: Obscura (Rust + V8) renders the page, the terminal shows the pixels"
+description = "Links-style terminal browser on embedded Obscura (Rust + V8)"
+license = "Apache-2.0"
+repository = "https://github.com/sparklabx/tbrowse"
 
 [dependencies]
-tungstenite = "0.30"
-serde_json = "1"
-base64 = "0.22"
-image = { version = "0.25", default-features = false, features = ["png"] }
-# icy_sixel = pure-Rust sixel encoder, so no libsixel needed (Windows Terminal, foot, WezTerm...)
-viuer = { version = "0.11", features = ["icy_sixel"] }
-crossterm = "0.29"
-unicode-width = "0.2"  # wide (CJK/emoji) glyphs take 2 cells in text mode
-ansi_colours = "1"     # 256-colour fallback when the terminal has no truecolor
+# Our Obscura fork; see "Patched Obscura" in docs/design.md.
+obscura-browser = { git = "https://github.com/sparklabx/obscura", tag = "tbrowse-2026-11-30-2", features = ["render"] }
+obscura-dom = { git = "https://github.com/sparklabx/obscura", tag = "tbrowse-2026-11-30-2" }
+obscura-js = { git = "https://github.com/sparklabx/obscura", tag = "tbrowse-2026-11-30-2" }
+obscura-net = { git = "https://github.com/sparklabx/obscura", tag = "tbrowse-2026-11-30-2" }
+tokio = { version = "1", features = ["rt", "time", "sync", "macros"] }
+crossterm = { version = "0.29", features = ["osc52"] }  # osc52: copy to clipboard; base64 already in the tree
+unicode-width = "0.2"  # wide (CJK/emoji) glyphs take 2 cells
+url = "2"  # already in Obscura's tree; its http_client takes url::Url
 
 [profile.release]
 strip = true

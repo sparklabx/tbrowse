@@ -1,56 +1,82 @@
 # tbrowse
 
-Trình duyệt web trong terminal, hiển thị được ảnh, chạy được JS thật. Dùng được trên macOS, Linux và Windows.
+A links-style web browser for the terminal that runs real JavaScript. The engine is
+[Obscura](https://github.com/sparklabx/obscura) (Rust + V8), embedded in tbrowse: there is no
+separate process to install or start. Design: `docs/design.md`.
+
+<!-- screenshot: docs/screenshot.png -->
+
+## Install
+
+Download a build from GitHub Releases (Linux x86_64, macOS Apple Silicon), unpack it and put
+`tbrowse` on your `PATH`.
+
+### Build from source
+
+You need Rust (https://rustup.rs) and a C toolchain (`build-essential` on Debian/Ubuntu, Xcode
+command line tools on macOS). On a Linux machine without gcc/clang you can use zig as the C
+toolchain: from the repo root run `set -a && . ./.env.example && set +a` before `cargo`.
 
 ```
- terminal (kitty / iTerm2 / sixel / ô màu)          obscura serve (Rust + V8)
- ┌──────────────────────────┐   CDP qua WebSocket   ┌───────────────────────────┐
- │ tbrowse                  │ ────────────────────▶ │ HTML/CSS parse, JS (V8),  │
- │  viuer: PNG -> terminal   │   Input.* / navigate  │ layout, paint             │
- │  crossterm: chuột, phím   │ ◀──────────────────── │ Page.captureScreenshot    │
- └──────────────────────────┘        PNG            └───────────────────────────┘
+cargo build --release     # binary: target/release/tbrowse
 ```
 
-Vì sao không tự viết engine: một engine JS/CSS là hàng triệu dòng code. Obscura đã làm sẵn phần đó bằng Rust + V8. Mỗi trang dùng khoảng 60MB RAM, trong khi Chromium cần 200MB trở lên. Phần tbrowse chỉ khoảng 300 dòng: nhận ảnh rồi vẽ lên terminal, đẩy chuột và phím ngược về Obscura.
-
-## Chạy
-
-1. Cài Rust: https://rustup.rs
-2. Tải bản *render* của Obscura tại https://github.com/h4ckf0r0day/obscura/releases. Ví dụ với macOS Apple Silicon là `obscura-aarch64-macos.tar.gz`, Windows là `obscura-x86_64-windows.zip`. Giải nén rồi đặt `obscura` (kèm `obscura-worker`) vào PATH, hoặc cạnh file tbrowse, hoặc chỉ đường dẫn qua `OBSCURA=/đường/dẫn/obscura`.
-3. Chạy:
+## Usage
 
 ```
-cargo run --release -- news.ycombinator.com
-cargo run --release -- "rust lang"      # chữ không phải URL thì tìm bằng DuckDuckGo
-cargo test
+tbrowse <url|file>
+tbrowse                   # opens an empty go-to line
 ```
 
-## Phím
+The go-to line (`o` / `O`) works like Chrome's address bar. A URL or an existing path opens.
+Text with whitespace, or without a `.` (other than `localhost[:port]`), is a search on
+DuckDuckGo; a leading `?` forces a search. Press `?` in the browser for the key help.
 
-| Phím | Tác dụng |
+## Keys
+
+| Key | Action |
 |---|---|
-| click chuột | click vào trang (link, ô nhập) |
-| lăn chuột, ↑ ↓, PgUp PgDn, Home End | cuộn trang |
-| gõ chữ, Backspace, Enter | nhập vào ô đang focus; Enter để submit form |
-| Ctrl+L | nhập URL hoặc từ khoá tìm kiếm |
-| Ctrl+B hoặc Alt+← | quay lại trang trước |
-| Ctrl+R | tải lại trang |
-| Ctrl+Q | thoát |
+| `q` / Ctrl+Q | Quit |
+| `o` | Go to a URL, file or search (empty line) |
+| `O` | Same, with the current URL filled in |
+| `r` | Redraw from the current DOM (the status bar says `page updated — r` when it changed) |
+| `h` / `←` / Backspace | Back |
+| `l` / `→` | Forward |
+| `j` / `↓`, `k` / `↑` | Scroll 1 line |
+| `d` / `u` | Scroll half a screen down / up |
+| `g` / `G`, Home / End | Top / bottom |
+| `w` / `b`, Tab / Shift+Tab | Select next / previous link or field |
+| `<` / `>` | Select the first / last link or field on screen |
+| Enter | Open the selected link, edit a text field, open a select list, click a button or checkbox |
+| `/` | Find in the page |
+| `n` / `N` | Next / previous match |
+| `y` | Copy the selected link's URL |
+| `Y` | Copy the page URL |
+| `?` | Full-screen help; any key closes it |
+| Esc | Cancel a load or download, close an edit line, clear search highlights |
 
-## Chất lượng ảnh theo terminal
+In an edit line: `←` / `→` move, Ctrl+`←` / `→` move by word, Home / End, Delete, Backspace,
+Ctrl+Backspace deletes a word. In a text field's edit line, Enter submits the form, Tab keeps the
+text and selects the next link or field, Esc cancels. In a select list, `j` / `k` or `↓` / `↑`
+move, Enter picks, Esc cancels.
 
-- **Nét (đúng từng pixel):** kitty, Ghostty (giao thức kitty); iTerm2, WezTerm, VS Code (giao thức iTerm; riêng VS Code cần bật `"terminal.integrated.enableImages": true`); foot, Windows Terminal (sixel).
-- **Chế độ chữ:** dùng cho Terminal.app, gnome-terminal cũ, ssh và các terminal không vẽ được ảnh.
-  - Chữ trên trang được in bằng font của terminal, nên đọc rõ.
-  - Ảnh được vẽ theo cách của chafa: mỗi ô chọn ký tự khối (½, ¼, 1/8 ô) cùng 2 màu sao cho sai số nhỏ nhất, nên chi tiết ngang gấp đôi so với ô nửa khối.
-  - Dùng màu 24-bit khi terminal hỗ trợ (Terminal.app từ macOS 26 có, dù không khai báo `COLORTERM`).
-  - Khi cuộn, bố cục chữ được đo một lần rồi lưu lại; terminal tự dời các dòng cũ (vùng cuộn + xoá/chèn dòng), tbrowse chỉ gửi những hàng mới xuất hiện. Mỗi lần cuộn mất khoảng 30–70ms và gửi chưa tới 1KB.
-- Màn hình trắng? Có thể terminal không vẽ được ảnh, ví dụ VS Code chưa bật cài đặt trên. Khi đó chạy với `TBROWSE_BLOCKS=1` để ép dùng chế độ chữ.
+Prompts: `Resend form? (y/n)` asks before a POST page is resent. A download asks for a path
+first; if the file exists, `Overwrite? y/n` follows (`n` opens an editable "Save as" line).
 
-## Giới hạn của bản demo
+Mouse: the wheel scrolls, a click opens a link or field. Shift+drag selects text.
 
-- Trang tải chậm thì UI đứng cho tới khi tải xong (`Page.navigate` chặn luồng).
-- Chưa có Tab để chuyển focus, chưa có nhiều tab, chưa có download.
-- CSS phức tạp có thể lệch so với Chrome. Đây là giới hạn của Obscura.
-- YouTube và các web app nặng không chạy được: JS của chúng lỗi ngay trong Obscura (v0.2.7), và Obscura cũng không phát được video.
-- Chế độ chữ là gần đúng: chữ không nằm khít từng pixel; với bố cục phức tạp đôi khi mất hoặc lệch một dòng, vì phép dò điểm của Obscura không phải lúc nào cũng chính xác.
+## Limits
+
+No side-by-side columns (layout follows the HTML order), no images, no tabs, and some scripted
+sites do not work. See `docs/known-issues.md`.
+
+## Testing
+
+```
+cargo nextest run                      # unit and local tests
+cargo nextest run --run-ignored only   # real-site tests (network, slow)
+```
+
+## License
+
+Apache-2.0, see `LICENSE` and `NOTICE`.
