@@ -14,7 +14,13 @@ fn wait(e: &Engine, mut want: impl FnMut(&Event) -> bool) -> Event {
     let end = Instant::now() + Duration::from_secs(20);
     loop {
         let left = end.saturating_duration_since(Instant::now());
-        let ev = e.events.recv_timeout(left).expect("timed out waiting for engine event");        if want(&ev) { return ev }
+        let ev = e
+            .events
+            .recv_timeout(left)
+            .expect("timed out waiting for engine event");
+        if want(&ev) {
+            return ev;
+        }
     }
 }
 
@@ -27,9 +33,12 @@ fn page_text(e: &Engine) -> Vec<String> {
 
 #[test]
 fn open_runs_js_and_skips_css_hidden() {
-    let url = page_file("open.html", r#"<style>.x{display:none}</style>
+    let url = page_file(
+        "open.html",
+        r#"<style>.x{display:none}</style>
         <p class=x>secret</p><p id=t>static</p>
-        <script>document.getElementById('t').textContent = 'from js'</script>"#);
+        <script>document.getElementById('t').textContent = 'from js'</script>"#,
+    );
     let e = Engine::spawn(80);
     e.send(Cmd::Open(url));
     assert_eq!(page_text(&e), ["from js"]);
@@ -55,13 +64,20 @@ fn click_follows_link_and_back_is_instant() {
     let t = Instant::now();
     e.send(Cmd::Back);
     assert_eq!(page_text(&e), ["page a", "", "to b"]);
-    assert!(t.elapsed() < Duration::from_millis(100), "back took {:?}", t.elapsed());
+    assert!(
+        t.elapsed() < Duration::from_millis(100),
+        "back took {:?}",
+        t.elapsed()
+    );
 }
 
 #[test]
 fn late_dom_change_offers_redraw() {
-    let url = page_file("late.html", r#"<p id=t>early</p>
-        <script>setTimeout(() => document.getElementById('t').textContent = 'late', 2500)</script>"#);
+    let url = page_file(
+        "late.html",
+        r#"<p id=t>early</p>
+        <script>setTimeout(() => document.getElementById('t').textContent = 'late', 2500)</script>"#,
+    );
     let e = Engine::spawn(80);
     e.send(Cmd::Open(url));
     assert_eq!(page_text(&e), ["early"]);
@@ -73,10 +89,17 @@ fn late_dom_change_offers_redraw() {
 #[test]
 fn lazy_content_loads_when_the_screen_reaches_its_batch() {
     // 100 lines of 100 px; the observed target sits at ~9 900 px, beyond the first 4 000 px batch
-    let rows: String = (0..100).map(|i| format!("<p style='height:100px;margin:0'>row {i}</p>")).collect();
-    let url = page_file("lazy.html", &format!(r#"{rows}<p id=t>waiting</p>
+    let rows: String = (0..100)
+        .map(|i| format!("<p style='height:100px;margin:0'>row {i}</p>"))
+        .collect();
+    let url = page_file(
+        "lazy.html",
+        &format!(
+            r#"{rows}<p id=t>waiting</p>
         <script>new IntersectionObserver(es => es.forEach(x => x.isIntersecting && (x.target.textContent = 'loaded')))
-            .observe(document.getElementById('t'))</script>"#));
+            .observe(document.getElementById('t'))</script>"#
+        ),
+    );
     let e = Engine::spawn(80);
     e.send(Cmd::Open(url));
     let lines = page_text(&e);
@@ -85,7 +108,11 @@ fn lazy_content_loads_when_the_screen_reaches_its_batch() {
     wait(&e, |ev| matches!(ev, Event::Updated));
     e.send(Cmd::Redraw);
     let after = page_text(&e);
-    assert!(after.contains(&"loaded".to_string()), "{:?}", &after[after.len() - 3..]);
+    assert!(
+        after.contains(&"loaded".to_string()),
+        "{:?}",
+        &after[after.len() - 3..]
+    );
 }
 
 #[test]
@@ -99,21 +126,39 @@ fn cancel_abandons_a_hung_load() {
     e.send(Cmd::Cancel);
     e.send(Cmd::Open(next));
     let t = Instant::now();
-    wait(&e, |ev| matches!(ev, Event::Page { lines, early: false, .. } if lines.first().is_some_and(|l| l.text == "next")));
-    assert!(t.elapsed() < Duration::from_secs(5), "took {:?}", t.elapsed());
+    wait(
+        &e,
+        |ev| matches!(ev, Event::Page { lines, early: false, .. } if lines.first().is_some_and(|l| l.text == "next")),
+    );
+    assert!(
+        t.elapsed() < Duration::from_secs(5),
+        "took {:?}",
+        t.elapsed()
+    );
 }
 
 #[test]
 fn lazy_content_loads_after_click_far_down_then_scroll_up() {
     // the click's scrollIntoView moves Obscura's window to ~9 900 px; scrolling back to the top must move it back
-    let rows: String = (0..100).map(|i| format!("<p style='height:100px;margin:0'>row {i}</p>")).collect();
-    let url = page_file("click-lazy.html", &format!(r##"<p id=t>waiting</p>{rows}
+    let rows: String = (0..100)
+        .map(|i| format!("<p style='height:100px;margin:0'>row {i}</p>"))
+        .collect();
+    let url = page_file(
+        "click-lazy.html",
+        &format!(
+            r##"<p id=t>waiting</p>{rows}
         <a href="#" onclick="new IntersectionObserver(es => es.forEach(x => x.isIntersecting && (x.target.textContent = 'loaded')))
-            .observe(document.getElementById('t')); return false">more</a>"##));
+            .observe(document.getElementById('t')); return false">more</a>"##
+        ),
+    );
     let e = Engine::spawn(80);
     e.send(Cmd::Open(url));
     let lines = page_lines(&e);
-    let link = lines.iter().find(|l| l.text == "more").and_then(|l| l.links[0]).expect("link cell");
+    let link = lines
+        .iter()
+        .find(|l| l.text == "more")
+        .and_then(|l| l.links[0])
+        .expect("link cell");
     e.send(Cmd::Click(link));
     page_lines(&e);
     e.send(Cmd::Scroll(0));
@@ -126,7 +171,13 @@ fn lazy_content_loads_after_click_far_down_then_scroll_up() {
 fn failed_open_adds_no_back_entry() {
     let a = page_file("fa.html", "<p>page a</p>");
     let b = page_file("fb.html", "<p>page b</p>");
-    let refused = format!("http://{}/", std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap());
+    let refused = format!(
+        "http://{}/",
+        std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+    );
     let e = Engine::spawn(80);
     e.send(Cmd::Open(a));
     page_text(&e);
@@ -145,24 +196,40 @@ fn back_and_forward_with_nowhere_to_go_say_so() {
     e.send(Cmd::Open(page_file("ends.html", "<p>only page</p>")));
     page_text(&e);
     e.send(Cmd::Back);
-    assert!(matches!(wait(&e, |ev| matches!(ev, Event::Error(_))), Event::Error(s) if s == "no earlier page"));
+    assert!(
+        matches!(wait(&e, |ev| matches!(ev, Event::Error(_))), Event::Error(s) if s == "no earlier page")
+    );
     e.send(Cmd::Forward);
-    assert!(matches!(wait(&e, |ev| matches!(ev, Event::Error(_))), Event::Error(s) if s == "no later page"));
+    assert!(
+        matches!(wait(&e, |ev| matches!(ev, Event::Error(_))), Event::Error(s) if s == "no later page")
+    );
 }
 
 /// A 30-line page with a link to `b.html` at the end and a `#end` target in the middle.
 fn long_page(name: &str) -> String {
     page_file("b.html", "<p>page b</p>");
     let rows: String = (0..30).map(|i| format!("<div>row {i}</div>")).collect();
-    page_file(name, &format!(r##"<a id=top href="#end">jump</a>{rows}<h2 id=end>The end</h2><a href="b.html">to b</a>"##))
+    page_file(
+        name,
+        &format!(
+            r##"<a id=top href="#end">jump</a>{rows}<h2 id=end>The end</h2><a href="b.html">to b</a>"##
+        ),
+    )
 }
 
 fn link_to(lines: &[tbrowse::layout::Line], text: &str) -> obscura_dom::NodeId {
-    lines.iter().find(|l| l.text == text).and_then(|l| l.links[0]).expect("link cell")
+    lines
+        .iter()
+        .find(|l| l.text == text)
+        .and_then(|l| l.links[0])
+        .expect("link cell")
 }
 
 fn anchor_at(lines: &[tbrowse::layout::Line], id: &str) -> usize {
-    lines.iter().position(|l| l.anchors.iter().any(|a| a == id)).expect("anchor")
+    lines
+        .iter()
+        .position(|l| l.anchors.iter().any(|a| a == id))
+        .expect("anchor")
 }
 
 /// Debug text of every event up to and including the next one matching `want`.
@@ -188,7 +255,11 @@ fn click_loads_like_open() {
     let lines = page_lines(&e);
     e.send(Cmd::Click(link_to(&lines, "to b")));
     let log = until(&e, page_event);
-    assert!(log.iter().any(|s| s.starts_with("Loading") && s.contains("b.html")), "{log:?}");
+    assert!(
+        log.iter()
+            .any(|s| s.starts_with("Loading") && s.contains("b.html")),
+        "{log:?}"
+    );
     e.send(Cmd::Back);
     assert_eq!(page_text(&e), [r#"to b"#]);
 }
@@ -203,8 +274,15 @@ fn open_during_a_hung_load_cancels_it() {
     wait(&e, |ev| matches!(ev, Event::Loading(_)));
     e.send(Cmd::Open(next)); // no Esc first
     let t = Instant::now();
-    wait(&e, |ev| matches!(ev, Event::Page { lines, early: false, .. } if lines.first().is_some_and(|l| l.text == "next")));
-    assert!(t.elapsed() < Duration::from_secs(5), "took {:?}", t.elapsed());
+    wait(
+        &e,
+        |ev| matches!(ev, Event::Page { lines, early: false, .. } if lines.first().is_some_and(|l| l.text == "next")),
+    );
+    assert!(
+        t.elapsed() < Duration::from_secs(5),
+        "took {:?}",
+        t.elapsed()
+    );
 }
 
 #[test]
@@ -255,11 +333,21 @@ fn same_page_link_jumps_and_back_only_scrolls() {
     let end = anchor_at(&lines, "end");
     e.send(Cmd::Click(link_to(&lines, "jump")));
     let log = until(&e, page_event);
-    assert!(!log.iter().any(|s| s.starts_with("Loading")), "no reload: {log:?}");
-    assert!(log.last().unwrap().contains(&format!("top: Some({end})")), "{log:?}");
+    assert!(
+        !log.iter().any(|s| s.starts_with("Loading")),
+        "no reload: {log:?}"
+    );
+    assert!(
+        log.last().unwrap().contains(&format!("top: Some({end})")),
+        "{log:?}"
+    );
     e.send(Cmd::Back);
     let log = until(&e, |ev| matches!(ev, Event::Scroll(0)));
-    assert!(!log.iter().any(|s| s.starts_with("Loading") || s.starts_with("Page")), "scroll only: {log:?}");
+    assert!(
+        !log.iter()
+            .any(|s| s.starts_with("Loading") || s.starts_with("Page")),
+        "scroll only: {log:?}"
+    );
     e.send(Cmd::Forward);
     wait(&e, |ev| matches!(ev, Event::Scroll(t) if *t == end));
 }
@@ -295,7 +383,12 @@ struct Resp {
 }
 
 fn resp(headers: &[(&'static str, &str)], body: impl Into<Vec<u8>>) -> Resp {
-    Resp { status: "200 OK", headers: headers.iter().map(|(k, v)| (*k, v.to_string())).collect(), body: body.into(), stall_after: None }
+    Resp {
+        status: "200 OK",
+        headers: headers.iter().map(|(k, v)| (*k, v.to_string())).collect(),
+        body: body.into(),
+        stall_after: None,
+    }
 }
 
 /// Serves `routes` by request path (404 otherwise) until the test process exits.
@@ -318,21 +411,43 @@ fn serve(routes: Vec<(&'static str, Resp)>) -> String {
                         Ok(n) => req.extend_from_slice(&buf[..n]),
                     }
                 }
-                let line = String::from_utf8_lossy(&req).lines().next().unwrap_or("").to_string();
+                let line = String::from_utf8_lossy(&req)
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .to_string();
                 let path = line.split(' ').nth(1).unwrap_or("/").to_string();
-                let swapped = SWAPPED.lock().unwrap().iter().find(|(p, _)| *p == path).map(|(_, r)| r.clone());
-                let Some(r) = swapped.or_else(|| routes.iter().find(|(p, _)| *p == path).map(|(_, r)| r.clone())) else {
-                    let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                let swapped = SWAPPED
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .find(|(p, _)| *p == path)
+                    .map(|(_, r)| r.clone());
+                let Some(r) = swapped.or_else(|| {
+                    routes
+                        .iter()
+                        .find(|(p, _)| *p == path)
+                        .map(|(_, r)| r.clone())
+                }) else {
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
                     return;
                 };
                 let mut head = format!("HTTP/1.1 {}\r\nConnection: close\r\n", r.status);
-                for (k, v) in &r.headers { head += &format!("{k}: {v}\r\n") }
-                if !r.headers.iter().any(|(k, _)| *k == "Content-Length") { head += &format!("Content-Length: {}\r\n", r.body.len()) }
+                for (k, v) in &r.headers {
+                    head += &format!("{k}: {v}\r\n")
+                }
+                if !r.headers.iter().any(|(k, _)| *k == "Content-Length") {
+                    head += &format!("Content-Length: {}\r\n", r.body.len())
+                }
                 let n = r.stall_after.unwrap_or(r.body.len());
                 let _ = stream.write_all(format!("{head}\r\n").as_bytes());
                 let _ = stream.write_all(&r.body[..n]);
                 let _ = stream.flush();
-                if r.stall_after.is_some() { std::thread::sleep(Duration::from_secs(120)) }
+                if r.stall_after.is_some() {
+                    std::thread::sleep(Duration::from_secs(120))
+                }
             });
         }
     });
@@ -349,15 +464,23 @@ fn workdir(name: &str) -> std::path::PathBuf {
 }
 
 fn files(dir: &std::path::Path) -> Vec<String> {
-    let mut v: Vec<String> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    let mut v: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
     v.sort();
     v
 }
 
 /// Wait for the "Save as" question and answer it with `to`; returns the prefilled path.
 fn save_as(e: &Engine, to: &str) -> String {
-    let Event::SaveAs(prefill) = wait(e, |ev| matches!(ev, Event::SaveAs(_))) else { unreachable!() };
-    e.send(Cmd::Save { path: to.into(), overwrite: false });
+    let Event::SaveAs(prefill) = wait(e, |ev| matches!(ev, Event::SaveAs(_))) else {
+        unreachable!()
+    };
+    e.send(Cmd::Save {
+        path: to.into(),
+        overwrite: false,
+    });
     prefill
 }
 
@@ -371,8 +494,20 @@ const ATTACHMENT: &str = "attachment; filename=\"f.bin\"";
 fn attachment_via_open_is_saved_and_leaves_the_page_and_history() {
     let dir = workdir("open");
     let body = bytes(300_000);
-    let base = serve(vec![("/get", resp(&[("Content-Disposition", ATTACHMENT), ("Content-Type", "application/octet-stream")], body.clone()))]);
-    let (a, b) = (page_file("da.html", "<p>page a</p>"), page_file("db.html", "<p>page b</p>"));
+    let base = serve(vec![(
+        "/get",
+        resp(
+            &[
+                ("Content-Disposition", ATTACHMENT),
+                ("Content-Type", "application/octet-stream"),
+            ],
+            body.clone(),
+        ),
+    )]);
+    let (a, b) = (
+        page_file("da.html", "<p>page a</p>"),
+        page_file("db.html", "<p>page b</p>"),
+    );
     let e = Engine::spawn(80);
     e.send(Cmd::Open(a));
     page_text(&e);
@@ -382,15 +517,24 @@ fn attachment_via_open_is_saved_and_leaves_the_page_and_history() {
     let mut log = vec![];
     wait(&e, |ev| {
         match ev {
-            Event::Page { lines, .. } => assert_eq!(lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["page b"]),
-            Event::SaveAs(_) => e.send(Cmd::Save { path: "f.bin".into(), overwrite: false }),
+            Event::Page { lines, .. } => assert_eq!(
+                lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(),
+                ["page b"]
+            ),
+            Event::SaveAs(_) => e.send(Cmd::Save {
+                path: "f.bin".into(),
+                overwrite: false,
+            }),
             other => log.push(format!("{other:?}")),
         }
         matches!(ev, Event::Saved(_))
     });
     assert!(!log.iter().any(|s| s.starts_with("Error")), "{log:?}");
     assert!(log.iter().any(|s| s.starts_with("Downloading")), "{log:?}");
-    assert!(log.last().unwrap().contains("saved f.bin (293.0 KB)"), "{log:?}");
+    assert!(
+        log.last().unwrap().contains("saved f.bin (293.0 KB)"),
+        "{log:?}"
+    );
     assert_eq!(std::fs::read(dir.join("f.bin")).unwrap(), body);
     assert_eq!(files(&dir), ["f.bin"]);
     e.send(Cmd::Back);
@@ -400,12 +544,21 @@ fn attachment_via_open_is_saved_and_leaves_the_page_and_history() {
 #[test]
 fn a_file_type_without_disposition_is_named_by_the_url() {
     let dir = workdir("zip");
-    let base = serve(vec![("/files/my%20archive.zip", resp(&[("Content-Type", "application/zip")], b"PK-bytes".to_vec()))]);
+    let base = serve(vec![(
+        "/files/my%20archive.zip",
+        resp(&[("Content-Type", "application/zip")], b"PK-bytes".to_vec()),
+    )]);
     let e = Engine::spawn(80);
     e.send(Cmd::Open(format!("{base}/files/my%20archive.zip")));
     save_as(&e, "my archive.zip");
-    wait(&e, |ev| matches!(ev, Event::Saved(s) if s == "saved my archive.zip (8 B)"));
-    assert_eq!(std::fs::read(dir.join("my archive.zip")).unwrap(), b"PK-bytes");
+    wait(
+        &e,
+        |ev| matches!(ev, Event::Saved(s) if s == "saved my archive.zip (8 B)"),
+    );
+    assert_eq!(
+        std::fs::read(dir.join("my archive.zip")).unwrap(),
+        b"PK-bytes"
+    );
 }
 
 #[test]
@@ -416,7 +569,19 @@ fn a_redirect_to_an_attachment_is_saved_under_the_final_name() {
     redirect.headers.push(("Location", "/final".into()));
     let base = serve(vec![
         ("/start", redirect),
-        ("/final", resp(&[("Content-Disposition", "attachment; filename*=UTF-8''r%C3%A9sum%C3%A9.pdf"), ("Content-Type", "application/pdf")], b"%PDF".to_vec())),
+        (
+            "/final",
+            resp(
+                &[
+                    (
+                        "Content-Disposition",
+                        "attachment; filename*=UTF-8''r%C3%A9sum%C3%A9.pdf",
+                    ),
+                    ("Content-Type", "application/pdf"),
+                ],
+                b"%PDF".to_vec(),
+            ),
+        ),
     ]);
     let e = Engine::spawn(80);
     e.send(Cmd::Open(format!("{base}/start")));
@@ -429,22 +594,43 @@ fn a_redirect_to_an_attachment_is_saved_under_the_final_name() {
 fn back_to_a_url_that_now_serves_a_file_saves_it_and_stays() {
     let dir = workdir("back");
     let base = serve(vec![
-        ("/a", resp(&[("Content-Type", "text/html")], "<p>page a</p>")),
-        ("/b", resp(&[("Content-Type", "text/html")], r#"<p>page b</p><p><a href="/c">c</a></p>"#)),
-        ("/c", resp(&[("Content-Type", "text/html")], "<p>page c</p>")),
+        (
+            "/a",
+            resp(&[("Content-Type", "text/html")], "<p>page a</p>"),
+        ),
+        (
+            "/b",
+            resp(
+                &[("Content-Type", "text/html")],
+                r#"<p>page b</p><p><a href="/c">c</a></p>"#,
+            ),
+        ),
+        (
+            "/c",
+            resp(&[("Content-Type", "text/html")], "<p>page c</p>"),
+        ),
     ]);
     let e = Engine::spawn(80);
     e.send(Cmd::Open(format!("{base}/a")));
     page_text(&e);
     e.send(Cmd::Open(format!("{base}/b")));
     page_text(&e);
-    SWAPPED.lock().unwrap().push(("/a", resp(&[("Content-Disposition", ATTACHMENT)], b"now a file".to_vec())));
+    SWAPPED.lock().unwrap().push((
+        "/a",
+        resp(
+            &[("Content-Disposition", ATTACHMENT)],
+            b"now a file".to_vec(),
+        ),
+    ));
     e.send(Cmd::Back);
     save_as(&e, "f.bin");
     wait(&e, |ev| matches!(ev, Event::Saved(_)));
     assert_eq!(std::fs::read(dir.join("f.bin")).unwrap(), b"now a file");
     let lines = page_lines(&e);
-    assert_eq!(lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["page b", "", "c"]); // the page we left
+    assert_eq!(
+        lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(),
+        ["page b", "", "c"]
+    ); // the page we left
     e.send(Cmd::Click(link_to(&lines, "c"))); // its links still match the DOM
     assert_eq!(page_text(&e), ["page c"]);
     e.send(Cmd::Back);
@@ -457,9 +643,24 @@ fn back_to_a_url_that_now_serves_a_file_saves_it_and_stays() {
 
 fn download_site() -> String {
     serve(vec![
-        ("/", resp(&[("Content-Type", "text/html")], r#"<p><a href="/dl.bin">get</a></p><p><a href="/other">other</a></p>"#)),
-        ("/other", resp(&[("Content-Type", "text/html")], "<p>other page</p>")),
-        ("/dl.bin", resp(&[("Content-Type", "application/octet-stream")], b"clicked".to_vec())),
+        (
+            "/",
+            resp(
+                &[("Content-Type", "text/html")],
+                r#"<p><a href="/dl.bin">get</a></p><p><a href="/other">other</a></p>"#,
+            ),
+        ),
+        (
+            "/other",
+            resp(&[("Content-Type", "text/html")], "<p>other page</p>"),
+        ),
+        (
+            "/dl.bin",
+            resp(
+                &[("Content-Type", "application/octet-stream")],
+                b"clicked".to_vec(),
+            ),
+        ),
     ])
 }
 
@@ -493,7 +694,9 @@ fn back_after_a_download_and_another_page_returns_to_the_page_with_the_link() {
     e.send(Cmd::Open(format!("{base}/other")));
     assert_eq!(page_text(&e), ["other page"]);
     e.send(Cmd::Back);
-    let Event::Page { url, .. } = wait(&e, |ev| matches!(ev, Event::Page { .. })) else { unreachable!() };
+    let Event::Page { url, .. } = wait(&e, |ev| matches!(ev, Event::Page { .. })) else {
+        unreachable!()
+    };
     assert_eq!(url, format!("{base}/"));
 }
 
@@ -501,7 +704,10 @@ fn back_after_a_download_and_another_page_returns_to_the_page_with_the_link() {
 fn text_and_untyped_responses_are_pages_not_files() {
     let dir = workdir("pages");
     let base = serve(vec![
-        ("/plain", resp(&[("Content-Type", "text/plain")], "just words")),
+        (
+            "/plain",
+            resp(&[("Content-Type", "text/plain")], "just words"),
+        ),
         ("/untyped", resp(&[], "<p>untyped page</p>")),
     ]);
     let e = Engine::spawn(80);
@@ -513,7 +719,10 @@ fn text_and_untyped_responses_are_pages_not_files() {
 }
 
 fn attachment_site() -> String {
-    serve(vec![("/get", resp(&[("Content-Disposition", ATTACHMENT)], b"new".to_vec()))])
+    serve(vec![(
+        "/get",
+        resp(&[("Content-Disposition", ATTACHMENT)], b"new".to_vec()),
+    )])
 }
 
 #[test]
@@ -524,8 +733,14 @@ fn an_existing_file_is_replaced_only_when_told_to() {
     let e = Engine::spawn(80);
     e.send(Cmd::Open(format!("{base}/get")));
     save_as(&e, "f.bin");
-    wait(&e, |ev| matches!(ev, Event::Exists(p) if p.ends_with("f.bin")));
-    e.send(Cmd::Save { path: "f.bin".into(), overwrite: true });
+    wait(
+        &e,
+        |ev| matches!(ev, Event::Exists(p) if p.ends_with("f.bin")),
+    );
+    e.send(Cmd::Save {
+        path: "f.bin".into(),
+        overwrite: true,
+    });
     wait(&e, |ev| matches!(ev, Event::Saved(_)));
     assert_eq!(std::fs::read(dir.join("f.bin")).unwrap(), b"new");
     assert_eq!(files(&dir), ["f.bin"]);
@@ -555,14 +770,25 @@ fn save_as_is_prefilled_with_an_absolute_path_and_esc_writes_nothing() {
     e.send(Cmd::Open(a));
     page_text(&e);
     e.send(Cmd::Open(format!("{b}/get")));
-    let Event::SaveAs(prefill) = wait(&e, |ev| matches!(ev, Event::SaveAs(_))) else { unreachable!() };
-    assert!(prefill.starts_with(['/', '~']) || prefill.contains(":\\"), "{prefill}");
+    let Event::SaveAs(prefill) = wait(&e, |ev| matches!(ev, Event::SaveAs(_))) else {
+        unreachable!()
+    };
+    assert!(
+        prefill.starts_with(['/', '~']) || prefill.contains(":\\"),
+        "{prefill}"
+    );
     assert!(prefill.ends_with("f.bin"), "{prefill}");
     e.send(Cmd::Cancel);
     wait(&e, page_event);
     assert!(files(&dir).is_empty(), "{:?}", files(&dir));
     e.send(Cmd::Redraw); // the old page stays
-    assert_eq!(page_lines(&e).iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["old page"]);
+    assert_eq!(
+        page_lines(&e)
+            .iter()
+            .map(|l| l.text.as_str())
+            .collect::<Vec<_>>(),
+        ["old page"]
+    );
 }
 
 #[test]
@@ -585,7 +811,10 @@ fn a_save_as_answered_after_30_seconds_still_saves() {
     e.send(Cmd::Open(format!("{base}/get")));
     wait(&e, |ev| matches!(ev, Event::SaveAs(_)));
     std::thread::sleep(Duration::from_secs(31));
-    e.send(Cmd::Save { path: "late.bin".into(), overwrite: false });
+    e.send(Cmd::Save {
+        path: "late.bin".into(),
+        overwrite: false,
+    });
     wait(&e, |ev| matches!(ev, Event::Saved(_)));
     assert_eq!(files(&dir), ["late.bin"]);
 }
@@ -599,10 +828,22 @@ fn save_as_asks_again_when_the_new_name_exists_too() {
     let e = Engine::spawn(80);
     e.send(Cmd::Open(format!("{base}/get")));
     save_as(&e, "f.bin");
-    wait(&e, |ev| matches!(ev, Event::Exists(p) if p.ends_with("f.bin")));
-    e.send(Cmd::Save { path: "g.bin".into(), overwrite: false });
-    wait(&e, |ev| matches!(ev, Event::Exists(p) if p.ends_with("g.bin")));
-    e.send(Cmd::Save { path: "h.bin".into(), overwrite: false });
+    wait(
+        &e,
+        |ev| matches!(ev, Event::Exists(p) if p.ends_with("f.bin")),
+    );
+    e.send(Cmd::Save {
+        path: "g.bin".into(),
+        overwrite: false,
+    });
+    wait(
+        &e,
+        |ev| matches!(ev, Event::Exists(p) if p.ends_with("g.bin")),
+    );
+    e.send(Cmd::Save {
+        path: "h.bin".into(),
+        overwrite: false,
+    });
     wait(&e, |ev| matches!(ev, Event::Saved(_)));
     assert_eq!(files(&dir), ["f.bin", "g.bin", "h.bin"]);
     assert_eq!(std::fs::read(dir.join("h.bin")).unwrap(), b"new");
@@ -633,7 +874,11 @@ fn html(body: &str) -> Resp {
 
 /// The first cell id on the first line containing `needle`.
 fn control(lines: &[tbrowse::layout::Line], needle: &str) -> obscura_dom::NodeId {
-    lines.iter().find(|l| l.text.contains(needle)).and_then(|l| l.links.iter().flatten().next().copied()).expect("control cell")
+    lines
+        .iter()
+        .find(|l| l.text.contains(needle))
+        .and_then(|l| l.links.iter().flatten().next().copied())
+        .expect("control cell")
 }
 
 fn page_url_and_text(e: &Engine) -> (String, Vec<String>) {
@@ -644,13 +889,22 @@ fn page_url_and_text(e: &Engine) -> (String, Vec<String>) {
 }
 
 fn fill(e: &Engine, lines: &[tbrowse::layout::Line], needle: &str, value: &str, submit: bool) {
-    e.send(Cmd::Fill { nid: control(lines, needle), value: value.into(), submit });
+    e.send(Cmd::Fill {
+        nid: control(lines, needle),
+        value: value.into(),
+        submit,
+    });
 }
 
 #[test]
 fn fill_and_submit_with_a_submit_button_navigates() {
     let base = serve(vec![
-        ("/", html(r#"<form action="/s"><div><input name=q></div><div><input type=submit value=Go></div></form>"#)),
+        (
+            "/",
+            html(
+                r#"<form action="/s"><div><input name=q></div><div><input type=submit value=Go></div></form>"#,
+            ),
+        ),
         ("/s?q=hello+world", html("<p>results</p>")),
     ]);
     let e = Engine::spawn(80);
@@ -658,7 +912,13 @@ fn fill_and_submit_with_a_submit_button_navigates() {
     let lines = page_lines(&e);
     fill(&e, &lines, "[___", "hello world", true);
     let (url, text) = page_url_and_text(&e);
-    assert_eq!((url, text), (format!("{base}/s?q=hello+world"), vec!["results".to_string()]));
+    assert_eq!(
+        (url, text),
+        (
+            format!("{base}/s?q=hello+world"),
+            vec!["results".to_string()]
+        )
+    );
 }
 
 #[test]
@@ -676,7 +936,10 @@ fn fill_and_submit_without_a_button_submits_a_lone_text_field() {
 
 #[test]
 fn two_fields_and_no_button_do_not_submit() {
-    let base = serve(vec![("/", html(r#"<form action="/s"><div><input name=q></div><div><input name=r></div></form>"#))]);
+    let base = serve(vec![(
+        "/",
+        html(r#"<form action="/s"><div><input name=q></div><div><input name=r></div></form>"#),
+    )]);
     let e = Engine::spawn(80);
     e.send(Cmd::Open(format!("{base}/")));
     let lines = page_lines(&e);
@@ -688,7 +951,12 @@ fn two_fields_and_no_button_do_not_submit() {
 #[test]
 fn prevent_default_on_keydown_stops_the_submit() {
     let base = serve(vec![
-        ("/", html(r#"<form action="/s"><div><input name=q onkeydown="event.preventDefault()"></div><div><input type=submit></div></form>"#)),
+        (
+            "/",
+            html(
+                r#"<form action="/s"><div><input name=q onkeydown="event.preventDefault()"></div><div><input type=submit></div></form>"#,
+            ),
+        ),
         ("/s?q=x", html("<p>results</p>")),
     ]);
     let e = Engine::spawn(80);
@@ -703,35 +971,50 @@ fn prevent_default_on_keydown_stops_the_submit() {
 #[test]
 fn fill_uses_the_native_setter_and_fires_input_then_change() {
     // like React's value tracker: the instance setter records the value, so a change looks like none to it
-    let url = page_file("native.html", r#"<input id=q><p id=out>idle</p><script>
+    let url = page_file(
+        "native.html",
+        r#"<input id=q><p id=out>idle</p><script>
         const q = document.getElementById('q'), d = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
         let tracked = '', log = [];
         Object.defineProperty(q, 'value', { get() { return d.get.call(this) }, set(v) { tracked = v; d.set.call(this, v) } });
         q.addEventListener('input', () => log.push(d.get.call(q) !== tracked ? 'input:seen' : 'input:swallowed'));
         q.addEventListener('change', () => { log.push('change'); document.getElementById('out').textContent = log.join(' ') });
-    </script>"#);
+    </script>"#,
+    );
     let e = Engine::spawn(80);
     e.send(Cmd::Open(url));
     let lines = page_lines(&e);
     fill(&e, &lines, "[___", "typed", false);
-    assert_eq!(page_text(&e), ["[typed_______________]", "", "input:seen change"]);
+    assert_eq!(
+        page_text(&e),
+        ["[typed_______________]", "", "input:seen change"]
+    );
 }
 
 #[test]
 fn fill_without_submit_rerenders_with_the_value() {
-    let base = serve(vec![("/", html(r#"<form action="/s"><input name=q><input type=submit></form>"#))]);
+    let base = serve(vec![(
+        "/",
+        html(r#"<form action="/s"><input name=q><input type=submit></form>"#),
+    )]);
     let e = Engine::spawn(80);
     e.send(Cmd::Open(format!("{base}/")));
     let lines = page_lines(&e);
     fill(&e, &lines, "[___", "kept", false);
     let (url, text) = page_url_and_text(&e);
-    assert_eq!((url, text[0].as_str()), (format!("{base}/"), "[kept________________][ Submit ]"));
+    assert_eq!(
+        (url, text[0].as_str()),
+        (format!("{base}/"), "[kept________________][ Submit ]")
+    );
 }
 
 #[test]
 fn select_fill_changes_the_selection_and_fires_change() {
-    let url = page_file("select.html", r#"<select id=s><option value=a>Apple</option><option value=b>Berry</option></select>
-        <p id=out>none</p><script>s.onchange = () => out.textContent = 'changed ' + s.value</script>"#);
+    let url = page_file(
+        "select.html",
+        r#"<select id=s><option value=a>Apple</option><option value=b>Berry</option></select>
+        <p id=out>none</p><script>s.onchange = () => out.textContent = 'changed ' + s.value</script>"#,
+    );
     let e = Engine::spawn(80);
     e.send(Cmd::Open(url));
     let lines = page_lines(&e);
@@ -766,14 +1049,23 @@ fn post_site() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
                 let mut req = vec![];
                 let mut buf = [0u8; 1024];
                 let head_end = loop {
-                    if let Some(i) = req.windows(4).position(|w| w == b"\r\n\r\n") { break i + 4 }
+                    if let Some(i) = req.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break i + 4;
+                    }
                     match stream.read(&mut buf) {
                         Ok(0) | Err(_) => return,
                         Ok(n) => req.extend_from_slice(&buf[..n]),
                     }
                 };
                 let head = String::from_utf8_lossy(&req[..head_end]).to_string();
-                let len: usize = head.lines().find_map(|l| l.to_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse().unwrap())).unwrap_or(0);
+                let len: usize = head
+                    .lines()
+                    .find_map(|l| {
+                        l.to_lowercase()
+                            .strip_prefix("content-length:")
+                            .map(|v| v.trim().parse().unwrap())
+                    })
+                    .unwrap_or(0);
                 while req.len() < head_end + len {
                     match stream.read(&mut buf) {
                         Ok(0) | Err(_) => break,
@@ -804,9 +1096,18 @@ fn back_to_a_post_page(e: &Engine, base: String) {
     assert!(page_text(e)[0].contains("result q=two"));
     e.send(Cmd::Back);
     match wait(e, page_event) {
-        Event::Page { lines, links, fields, .. } => {
+        Event::Page {
+            lines,
+            links,
+            fields,
+            ..
+        } => {
             assert!(lines[0].text.contains("result q=one"));
-            assert!(links.is_empty() && fields.is_empty() && lines.iter().all(|l| l.links.iter().all(Option::is_none)));
+            assert!(
+                links.is_empty()
+                    && fields.is_empty()
+                    && lines.iter().all(|l| l.links.iter().all(Option::is_none))
+            );
         }
         _ => unreachable!(),
     }
@@ -821,7 +1122,10 @@ fn back_to_a_post_page_shows_a_cached_copy_and_resends_on_yes() {
     assert_eq!(*bodies.lock().unwrap(), ["q=one", "q=two"]);
     e.send(Cmd::Resend);
     let fresh = page_lines(&e);
-    assert!(fresh[0].text.contains("result q=one") && fresh.iter().any(|l| l.links.iter().any(Option::is_some)));
+    assert!(
+        fresh[0].text.contains("result q=one")
+            && fresh.iter().any(|l| l.links.iter().any(Option::is_some))
+    );
     assert_eq!(*bodies.lock().unwrap(), ["q=one", "q=two", "q=one"]);
 }
 

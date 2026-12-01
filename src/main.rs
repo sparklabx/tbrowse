@@ -1,6 +1,8 @@
 //! tbrowse UI thread: keys, mouse and drawing. The engine thread does everything else.
 use crossterm::clipboard::CopyToClipboard;
-use crossterm::event::{self, Event as Term, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind};
+use crossterm::event::{
+    self, Event as Term, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind,
+};
 use crossterm::style::{Attribute, Color, Stylize};
 use crossterm::{cursor, execute, queue, terminal};
 use obscura_dom::NodeId;
@@ -101,17 +103,56 @@ fn main() -> std::io::Result<()> {
     let size = terminal::size()?;
     let engine = Engine::spawn(size.0 as usize);
     let mut ui = Ui {
-        engine, lines: vec![], links: HashMap::new(), fields: HashMap::new(), url: String::new(), top: 0, focus: None, early: false, loading: false,
-        status: HELP.into(), prompt: None, exists: None, resend: false, query: String::new(), matches: vec![], current: 0, help: false, select: None, drawn: vec![], size,
+        engine,
+        lines: vec![],
+        links: HashMap::new(),
+        fields: HashMap::new(),
+        url: String::new(),
+        top: 0,
+        focus: None,
+        early: false,
+        loading: false,
+        status: HELP.into(),
+        prompt: None,
+        exists: None,
+        resend: false,
+        query: String::new(),
+        matches: vec![],
+        current: 0,
+        help: false,
+        select: None,
+        drawn: vec![],
+        size,
     };
     match start {
-        Some(u) => if let Some(c) = command(&u) { ui.engine.send(c) },
-        None => ui.prompt = Some(Prompt { search: false, save: false, field: None, edit: Edit::default() }),
+        Some(u) => {
+            if let Some(c) = command(&u) {
+                ui.engine.send(c)
+            }
+        }
+        None => {
+            ui.prompt = Some(Prompt {
+                search: false,
+                save: false,
+                field: None,
+                edit: Edit::default(),
+            })
+        }
     }
     terminal::enable_raw_mode()?;
-    execute!(stdout(), terminal::EnterAlternateScreen, event::EnableMouseCapture, cursor::Hide)?;
+    execute!(
+        stdout(),
+        terminal::EnterAlternateScreen,
+        event::EnableMouseCapture,
+        cursor::Hide
+    )?;
     let r = ui.run();
-    execute!(stdout(), event::DisableMouseCapture, terminal::LeaveAlternateScreen, cursor::Show)?;
+    execute!(
+        stdout(),
+        event::DisableMouseCapture,
+        terminal::LeaveAlternateScreen,
+        cursor::Show
+    )?;
     terminal::disable_raw_mode()?;
     r
 }
@@ -125,11 +166,22 @@ fn command(input: &str) -> Option<Cmd> {
         let q = q.trim();
         return (!q.is_empty()).then(|| Cmd::Search(q.into()));
     }
-    if input.contains("://") || input.starts_with("about:") { return Some(Cmd::Open(input.into())) }
-    if let Ok(p) = std::fs::canonicalize(input) { return Some(Cmd::Open(format!("file://{}", p.display()))) }
-    let local = input == "localhost" || input.strip_prefix("localhost:").is_some_and(|p| p.parse::<u16>().is_ok());
-    if input.is_empty() { return None }
-    if input.contains(char::is_whitespace) || !(input.contains('.') || local) { return Some(Cmd::Search(input.into())) }
+    if input.contains("://") || input.starts_with("about:") {
+        return Some(Cmd::Open(input.into()));
+    }
+    if let Ok(p) = std::fs::canonicalize(input) {
+        return Some(Cmd::Open(format!("file://{}", p.display())));
+    }
+    let local = input == "localhost"
+        || input
+            .strip_prefix("localhost:")
+            .is_some_and(|p| p.parse::<u16>().is_ok());
+    if input.is_empty() {
+        return None;
+    }
+    if input.contains(char::is_whitespace) || !(input.contains('.') || local) {
+        return Some(Cmd::Search(input.into()));
+    }
     Some(Cmd::Open(format!("https://{input}")))
 }
 
@@ -137,8 +189,12 @@ fn command(input: &str) -> Option<Cmd> {
 mod tests {
     use super::*;
 
-    fn is_open(i: &str, url: &str) -> bool { matches!(command(i), Some(Cmd::Open(u)) if u == url) }
-    fn is_search(i: &str, q: &str) -> bool { matches!(command(i), Some(Cmd::Search(s)) if s == q) }
+    fn is_open(i: &str, url: &str) -> bool {
+        matches!(command(i), Some(Cmd::Open(u)) if u == url)
+    }
+    fn is_search(i: &str, q: &str) -> bool {
+        matches!(command(i), Some(Cmd::Search(s)) if s == q)
+    }
 
     #[test]
     fn address_bar_opens_urls_and_searches_the_rest() {
@@ -155,7 +211,12 @@ mod tests {
 
     #[test]
     fn visible_links_are_picked_by_screen_position() {
-        let line = |ids: &[u32]| Line { text: String::new(), bold: false, links: ids.iter().map(|&n| Some(NodeId::new(n))).collect(), anchors: vec![] };
+        let line = |ids: &[u32]| Line {
+            text: String::new(),
+            bold: false,
+            links: ids.iter().map(|&n| Some(NodeId::new(n))).collect(),
+            anchors: vec![],
+        };
         // lines 0..5 hold links 0..5; a screen of 2 rows at top 2 shows lines 2 and 3
         let lines: Vec<Line> = (0..5).map(|n| line(&[n])).collect();
         let links = link_list(&lines);
@@ -170,7 +231,9 @@ fn link_list(lines: &[Line]) -> Vec<(usize, NodeId)> {
     let mut links: Vec<(usize, NodeId)> = vec![];
     for (i, l) in lines.iter().enumerate() {
         for &n in l.links.iter().flatten() {
-            if !links.iter().any(|&(_, m)| m == n) { links.push((i, n)) }
+            if !links.iter().any(|&(_, m)| m == n) {
+                links.push((i, n))
+            }
         }
     }
     links
@@ -179,22 +242,42 @@ fn link_list(lines: &[Line]) -> Vec<(usize, NodeId)> {
 /// Index of the first (or `last`) link whose line is in `top..top + rows`.
 fn visible_link(links: &[(usize, NodeId)], top: usize, rows: usize, last: bool) -> Option<usize> {
     let on = |&(i, _): &(usize, NodeId)| (top..top + rows).contains(&i);
-    if last { links.iter().rposition(on) } else { links.iter().position(on) }
+    if last {
+        links.iter().rposition(on)
+    } else {
+        links.iter().position(on)
+    }
 }
 
 /// The longest tail of `s` that fits `w` cells.
 fn clip_left(s: &str, w: usize) -> String {
-    s.chars().rev().scan(0, |n, c| { *n += c.width().unwrap_or(0); (*n <= w).then_some(c) }).collect::<Vec<_>>().into_iter().rev().collect()
+    s.chars()
+        .rev()
+        .scan(0, |n, c| {
+            *n += c.width().unwrap_or(0);
+            (*n <= w).then_some(c)
+        })
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect()
 }
 
 /// The longest head of `s` that fits `w` cells.
 fn clip_right(s: &str, w: usize) -> String {
-    s.chars().scan(0, |n, c| { *n += c.width().unwrap_or(0); (*n <= w).then_some(c) }).collect()
+    s.chars()
+        .scan(0, |n, c| {
+            *n += c.width().unwrap_or(0);
+            (*n <= w).then_some(c)
+        })
+        .collect()
 }
 
 /// Row `row` of the select list on a screen `h` rows high: a header, then the page of options holding the cursor.
 fn select_row(s: &Select, row: usize, h: usize) -> String {
-    if row == 0 { return "Pick an option: j/k or Up/Down move, Enter picks, Esc cancels".into() }
+    if row == 0 {
+        return "Pick an option: j/k or Up/Down move, Enter picks, Esc cancels".into();
+    }
     let per = h.saturating_sub(1).max(1);
     let i = s.at / per * per + row - 1;
     match s.options.get(i) {
@@ -218,9 +301,18 @@ impl Ui {
                         match m.kind {
                             MouseEventKind::ScrollDown => self.scroll_by(3),
                             MouseEventKind::ScrollUp => self.scroll_by(-3),
-                            MouseEventKind::Down(MouseButton::Left) if (m.row as usize) < self.rows() => {
-                                let link = self.lines.get(self.top + m.row as usize).and_then(|l| l.links.get(m.column as usize)).copied().flatten();
-                                if let Some(nid) = link { self.activate(nid) }
+                            MouseEventKind::Down(MouseButton::Left)
+                                if (m.row as usize) < self.rows() =>
+                            {
+                                let link = self
+                                    .lines
+                                    .get(self.top + m.row as usize)
+                                    .and_then(|l| l.links.get(m.column as usize))
+                                    .copied()
+                                    .flatten();
+                                if let Some(nid) = link {
+                                    self.activate(nid)
+                                }
                             }
                             _ => {}
                         }
@@ -234,22 +326,45 @@ impl Ui {
                     }
                     _ => false,
                 };
-                if quit { return Ok(()) }
+                if quit {
+                    return Ok(());
+                }
             }
             while let Ok(ev) = self.engine.events.try_recv() {
                 match ev {
                     Event::Loading(url) => {
                         self.loading = true;
                         self.exists = None;
-                        if self.prompt.as_ref().is_some_and(|p| p.save) { self.prompt = None }
+                        if self.prompt.as_ref().is_some_and(|p| p.save) {
+                            self.prompt = None
+                        }
                         self.status = format!("loading {url} … (Esc cancels)");
                     }
-                    Event::Page { url, title, lines, links, fields, early, top } => {
-                        if url != self.url { self.top = 0; self.focus = None }
-                        if self.early { self.focus = None }
+                    Event::Page {
+                        url,
+                        title,
+                        lines,
+                        links,
+                        fields,
+                        early,
+                        top,
+                    } => {
+                        if url != self.url {
+                            self.top = 0;
+                            self.focus = None
+                        }
+                        if self.early {
+                            self.focus = None
+                        }
                         self.early = early;
-                        if !early { self.loading = false }
-                        self.status = if title.is_empty() { url.clone() } else { format!("{title} — {url}") };
+                        if !early {
+                            self.loading = false
+                        }
+                        self.status = if title.is_empty() {
+                            url.clone()
+                        } else {
+                            format!("{title} — {url}")
+                        };
                         self.url = url;
                         self.lines = lines;
                         self.links = links;
@@ -271,7 +386,14 @@ impl Ui {
                         self.loading = false;
                         self.status = s;
                     }
-                    Event::SaveAs(path) => self.prompt = Some(Prompt { search: false, save: true, field: None, edit: Edit::new(path) }),
+                    Event::SaveAs(path) => {
+                        self.prompt = Some(Prompt {
+                            search: false,
+                            save: true,
+                            field: None,
+                            edit: Edit::new(path),
+                        })
+                    }
                     Event::Resend => {
                         self.resend = true;
                         self.status = "Resend form? (y/n)".into();
@@ -288,7 +410,9 @@ impl Ui {
     /// Returns true to quit.
     fn key(&mut self, k: KeyEvent) -> bool {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
-        if ctrl && k.code == KeyCode::Char('q') { return true }
+        if ctrl && k.code == KeyCode::Char('q') {
+            return true;
+        }
         if self.help {
             self.help = false;
             return false;
@@ -324,11 +448,19 @@ impl Ui {
             match k.code {
                 KeyCode::Char('y') => {
                     self.exists = None;
-                    self.engine.send(Cmd::Save { path, overwrite: true });
+                    self.engine.send(Cmd::Save {
+                        path,
+                        overwrite: true,
+                    });
                 }
                 KeyCode::Char('n') => {
                     self.exists = None;
-                    self.prompt = Some(Prompt { search: false, save: true, field: None, edit: Edit::new(path) });
+                    self.prompt = Some(Prompt {
+                        search: false,
+                        save: true,
+                        field: None,
+                        edit: Edit::new(path),
+                    });
                 }
                 KeyCode::Esc => {
                     self.exists = None;
@@ -345,15 +477,22 @@ impl Ui {
                     let p = self.prompt.take().unwrap();
                     let (nid, was) = p.field.unwrap();
                     // Chrome fires `change` only when the text changed
-                    if submit || !matches!(&was, Field::Text(v) | Field::Password(v) if *v == p.edit.text) {
+                    if submit
+                        || !matches!(&was, Field::Text(v) | Field::Password(v) if *v == p.edit.text)
+                    {
                         self.fill(nid, p.edit.text, submit);
                     }
-                    if !submit { self.cycle(1) }
+                    if !submit {
+                        self.cycle(1)
+                    }
                 }
                 (KeyCode::Enter, _) => {
                     let p = self.prompt.take().unwrap();
                     if p.save {
-                        self.engine.send(Cmd::Save { path: p.edit.text, overwrite: false });
+                        self.engine.send(Cmd::Save {
+                            path: p.edit.text,
+                            overwrite: false,
+                        });
                     } else if p.search {
                         self.search(p.edit.text);
                     } else {
@@ -366,10 +505,14 @@ impl Ui {
                 }
                 (KeyCode::Esc, _) => {
                     // the engine is waiting for a Save as answer
-                    if p.save { self.engine.send(Cmd::Cancel) }
+                    if p.save {
+                        self.engine.send(Cmd::Cancel)
+                    }
                     self.prompt = None;
                 }
-                _ => { p.edit.key(k); }
+                _ => {
+                    p.edit.key(k);
+                }
             }
             return false;
         }
@@ -379,9 +522,30 @@ impl Ui {
                 self.matches.clear(); // the query stays, so `n` brings them back (like less)
                 self.engine.send(Cmd::Cancel);
             }
-            KeyCode::Char('o') => self.prompt = Some(Prompt { search: false, save: false, field: None, edit: Edit::default() }),
-            KeyCode::Char('O') => self.prompt = Some(Prompt { search: false, save: false, field: None, edit: Edit::new(self.url.clone()) }),
-            KeyCode::Char('/') => self.prompt = Some(Prompt { search: true, save: false, field: None, edit: Edit::default() }),
+            KeyCode::Char('o') => {
+                self.prompt = Some(Prompt {
+                    search: false,
+                    save: false,
+                    field: None,
+                    edit: Edit::default(),
+                })
+            }
+            KeyCode::Char('O') => {
+                self.prompt = Some(Prompt {
+                    search: false,
+                    save: false,
+                    field: None,
+                    edit: Edit::new(self.url.clone()),
+                })
+            }
+            KeyCode::Char('/') => {
+                self.prompt = Some(Prompt {
+                    search: true,
+                    save: false,
+                    field: None,
+                    edit: Edit::default(),
+                })
+            }
             KeyCode::Char('n') => self.step(1),
             KeyCode::Char('N') => self.step(-1),
             KeyCode::Char('?') => self.help = true,
@@ -400,7 +564,11 @@ impl Ui {
             KeyCode::BackTab | KeyCode::Char('b') => self.cycle(-1),
             KeyCode::Char('<') => self.select_visible(false),
             KeyCode::Char('>') => self.select_visible(true),
-            KeyCode::Enter => if let Some(nid) = self.focus { self.activate(nid) },
+            KeyCode::Enter => {
+                if let Some(nid) = self.focus {
+                    self.activate(nid)
+                }
+            }
             _ => {}
         }
         false
@@ -415,10 +583,21 @@ impl Ui {
             match f {
                 _ if self.loading => self.status = "still loading — Esc first".into(),
                 Field::Select { options, selected } => {
-                    if !options.is_empty() { self.select = Some(Select { nid, options, at: selected }) }
+                    if !options.is_empty() {
+                        self.select = Some(Select {
+                            nid,
+                            options,
+                            at: selected,
+                        })
+                    }
                 }
                 Field::Text(ref v) | Field::Password(ref v) => {
-                    self.prompt = Some(Prompt { search: false, save: false, edit: Edit::new(v.clone()), field: Some((nid, f)) });
+                    self.prompt = Some(Prompt {
+                        search: false,
+                        save: false,
+                        edit: Edit::new(v.clone()),
+                        field: Some((nid, f)),
+                    });
                 }
             }
             return;
@@ -432,7 +611,10 @@ impl Ui {
             (true, None) => self.status = "still loading — Esc first".into(),
             (false, href) => {
                 self.loading = true;
-                self.status = format!("loading {}… (Esc cancels)", href.map(|h| h + " ").unwrap_or_default());
+                self.status = format!(
+                    "loading {}… (Esc cancels)",
+                    href.map(|h| h + " ").unwrap_or_default()
+                );
                 self.engine.send(Cmd::Click(nid));
             }
         }
@@ -445,7 +627,11 @@ impl Ui {
             return;
         }
         self.loading = true;
-        self.status = if submit { "submitting… (Esc cancels)".into() } else { "updating… (Esc cancels)".into() };
+        self.status = if submit {
+            "submitting… (Esc cancels)".into()
+        } else {
+            "updating… (Esc cancels)".into()
+        };
         self.engine.send(Cmd::Fill { nid, value, submit });
     }
 
@@ -455,27 +641,41 @@ impl Ui {
     }
 
     fn copy_link(&mut self) {
-        if self.url.is_empty() { self.status = "no page".into() }
-        else if let Some(href) = self.focus.and_then(|n| self.links.get(&n)).cloned() { self.copy(href) }
-        else { self.status = "no link selected — Y copies the page URL".into() }
+        if self.url.is_empty() {
+            self.status = "no page".into()
+        } else if let Some(href) = self.focus.and_then(|n| self.links.get(&n)).cloned() {
+            self.copy(href)
+        } else {
+            self.status = "no link selected — Y copies the page URL".into()
+        }
     }
 
     fn copy_page(&mut self) {
-        if self.url.is_empty() { self.status = "no page".into() } else { self.copy(self.url.clone()) }
+        if self.url.is_empty() {
+            self.status = "no page".into()
+        } else {
+            self.copy(self.url.clone())
+        }
     }
 
     /// Jump to the first match at or below the top line, wrapping to the start.
     fn search(&mut self, query: String) {
         self.query = query;
         self.matches = find(&self.lines, &self.query);
-        self.current = self.matches.iter().position(|m| m.line >= self.top).unwrap_or(0);
+        self.current = self
+            .matches
+            .iter()
+            .position(|m| m.line >= self.top)
+            .unwrap_or(0);
         self.show_match();
     }
 
     /// `n` / `N`. Matches are gone after a new page or a redraw, so search again.
     fn step(&mut self, d: isize) {
         if self.matches.is_empty() {
-            if !self.query.is_empty() { self.search(self.query.clone()) }
+            if !self.query.is_empty() {
+                self.search(self.query.clone())
+            }
             return;
         }
         self.current = (self.current as isize + d).rem_euclid(self.matches.len() as isize) as usize;
@@ -485,7 +685,12 @@ impl Ui {
     fn show_match(&mut self) {
         match self.matches.get(self.current) {
             Some(m) => {
-                self.status = format!("/{}  [match {}/{}]", self.query, self.current + 1, self.matches.len());
+                self.status = format!(
+                    "/{}  [match {}/{}]",
+                    self.query,
+                    self.current + 1,
+                    self.matches.len()
+                );
                 self.scroll_to(m.line);
             }
             None => self.status = format!("not found: {}", self.query),
@@ -502,7 +707,9 @@ impl Ui {
 
     fn scroll_to(&mut self, top: usize) {
         let top = top.min(self.lines.len().saturating_sub(self.rows()));
-        if top != self.top { self.engine.send(Cmd::Scroll(top)) }
+        if top != self.top {
+            self.engine.send(Cmd::Scroll(top))
+        }
         self.top = top;
     }
 
@@ -516,22 +723,33 @@ impl Ui {
     /// A focus that scrolled off screen counts as unset: restart from the visible links.
     fn cycle(&mut self, dir: isize) {
         let links = link_list(&self.lines);
-        if links.is_empty() { return }
+        if links.is_empty() {
+            return;
+        }
         let (top, rows) = (self.top, self.rows());
-        let focused = self.focus.and_then(|f| links.iter().position(|&(_, n)| n == f)).filter(|&p| (top..top + rows).contains(&links[p].0));
+        let focused = self
+            .focus
+            .and_then(|f| links.iter().position(|&(_, n)| n == f))
+            .filter(|&p| (top..top + rows).contains(&links[p].0));
         let at = match focused {
             Some(p) => (p as isize + dir).rem_euclid(links.len() as isize) as usize,
-            None => visible_link(&links, top, rows, dir < 0).or_else(|| links.iter().position(|&(i, _)| i >= top)).unwrap_or(0),
+            None => visible_link(&links, top, rows, dir < 0)
+                .or_else(|| links.iter().position(|&(i, _)| i >= top))
+                .unwrap_or(0),
         };
         let (line, nid) = links[at];
         self.focus = Some(nid);
-        if line < self.top || line >= self.top + self.rows() { self.scroll_to(line.saturating_sub(self.rows() / 2)) }
+        if line < self.top || line >= self.top + self.rows() {
+            self.scroll_to(line.saturating_sub(self.rows() / 2))
+        }
     }
 
     /// `<` / `>`: select the first / last link or field on screen, without scrolling.
     fn select_visible(&mut self, last: bool) {
         let links = link_list(&self.lines);
-        if let Some(at) = visible_link(&links, self.top, self.rows(), last) { self.focus = Some(links[at].1) }
+        if let Some(at) = visible_link(&links, self.top, self.rows(), last) {
+            self.focus = Some(links[at].1)
+        }
     }
 
     fn draw(&mut self) -> std::io::Result<()> {
@@ -548,12 +766,23 @@ impl Ui {
             } else {
                 let i = self.top + row;
                 let first = self.matches.partition_point(|m| m.line < i);
-                let hits: Vec<Match> = self.matches[first..].iter().take_while(|m| m.line == i).copied().collect();
+                let hits: Vec<Match> = self.matches[first..]
+                    .iter()
+                    .take_while(|m| m.line == i)
+                    .copied()
+                    .collect();
                 let cur = self.matches.get(self.current).copied();
-                self.lines.get(i).map(|l| self.styled(l, w, &hits, cur)).unwrap_or_default()
+                self.lines
+                    .get(i)
+                    .map(|l| self.styled(l, w, &hits, cur))
+                    .unwrap_or_default()
             };
             if self.drawn[row] != s {
-                queue!(out, cursor::MoveTo(0, row as u16), terminal::Clear(terminal::ClearType::CurrentLine))?;
+                queue!(
+                    out,
+                    cursor::MoveTo(0, row as u16),
+                    terminal::Clear(terminal::ClearType::CurrentLine)
+                )?;
                 write!(out, "{s}")?;
                 self.drawn[row] = s;
             }
@@ -562,8 +791,15 @@ impl Ui {
     }
 
     fn status_line(&self, w: usize) -> String {
-        if let Some(p) = &self.prompt { return self.prompt_line(p, w) }
-        let text = format!("{}  [{}/{}]", self.status, (self.top + 1).min(self.lines.len()), self.lines.len());
+        if let Some(p) = &self.prompt {
+            return self.prompt_line(p, w);
+        }
+        let text = format!(
+            "{}  [{}/{}]",
+            self.status,
+            (self.top + 1).min(self.lines.len()),
+            self.lines.len()
+        );
         format!("{}", clip_left(&text, w).reverse())
     }
 
@@ -586,8 +822,15 @@ impl Ui {
         let at_w = at.width().unwrap_or(1);
         // the label always shows; only the typed text scrolls
         let before = clip_left(&before, w.saturating_sub(label.len() + at_w));
-        let after = clip_right(&after, w.saturating_sub(label.len() + text_width(&before) + at_w));
-        format!("{}{before}{}{after}", label.bold(), at.to_string().reverse())
+        let after = clip_right(
+            &after,
+            w.saturating_sub(label.len() + text_width(&before) + at_w),
+        );
+        format!(
+            "{}{before}{}{after}",
+            label.bold(),
+            at.to_string().reverse()
+        )
     }
 
     /// One line in terminal styles: links underlined, the focused link reversed, search matches yellow (the current one reversed), headings bold.
@@ -596,27 +839,42 @@ impl Ui {
         let (mut col, mut seg, mut seg_link, mut seg_hit) = (0, String::new(), None, None);
         let mut flush = |seg: &mut String, link: Option<NodeId>, hit: Option<bool>| {
             let mut s = std::mem::take(seg).stylize();
-            if l.bold { s = s.attribute(Attribute::Bold) }
-            if link.is_some() { s = s.attribute(Attribute::Underlined) }
+            if l.bold {
+                s = s.attribute(Attribute::Bold)
+            }
+            if link.is_some() {
+                s = s.attribute(Attribute::Underlined)
+            }
             match hit {
                 Some(true) => s = s.attribute(Attribute::Reverse),
                 Some(false) => s = s.on(Color::Yellow).with(Color::Black),
                 None => {}
             }
-            if link.is_some() && link == self.focus { s = s.attribute(Attribute::Reverse) }
+            if link.is_some() && link == self.focus {
+                s = s.attribute(Attribute::Reverse)
+            }
             out.push_str(&s.to_string());
         };
         for c in l.text.chars() {
             let cw = c.width().unwrap_or(0);
-            if col + cw > w { break }
+            if col + cw > w {
+                break;
+            }
             let link = l.links.get(col).copied().flatten();
-            let hit = hits.iter().find(|m| col >= m.start && col < m.end).map(|&m| Some(m) == cur);
-            if (link != seg_link || hit != seg_hit) && !seg.is_empty() { flush(&mut seg, seg_link, seg_hit) }
+            let hit = hits
+                .iter()
+                .find(|m| col >= m.start && col < m.end)
+                .map(|&m| Some(m) == cur);
+            if (link != seg_link || hit != seg_hit) && !seg.is_empty() {
+                flush(&mut seg, seg_link, seg_hit)
+            }
             (seg_link, seg_hit) = (link, hit);
             seg.push(c);
             col += cw;
         }
-        if !seg.is_empty() { flush(&mut seg, seg_link, seg_hit) }
+        if !seg.is_empty() {
+            flush(&mut seg, seg_link, seg_hit)
+        }
         out
     }
 }

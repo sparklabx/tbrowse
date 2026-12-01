@@ -33,7 +33,11 @@ impl Edit {
         let mut i = self.cursor;
         match c.get(i.wrapping_sub(1)) {
             Some(ch) if SEPARATORS.contains(*ch) => i -= 1,
-            _ => while i > 0 && !SEPARATORS.contains(c[i - 1]) { i -= 1 },
+            _ => {
+                while i > 0 && !SEPARATORS.contains(c[i - 1]) {
+                    i -= 1
+                }
+            }
         }
         i
     }
@@ -43,7 +47,11 @@ impl Edit {
         let mut i = self.cursor;
         match c.get(i) {
             Some(ch) if SEPARATORS.contains(*ch) => i += 1,
-            _ => while i < c.len() && !SEPARATORS.contains(c[i]) { i += 1 },
+            _ => {
+                while i < c.len() && !SEPARATORS.contains(c[i]) {
+                    i += 1
+                }
+            }
         }
         i
     }

@@ -4,45 +4,98 @@ use tbrowse::download::{file_name, is_download, progress, saved, size, tilde, un
 use url::Url;
 
 fn name(cd: Option<&str>, url: &str) -> String {
-    let h: HashMap<String, String> = cd.map(|v| ("content-disposition".to_string(), v.to_string())).into_iter().collect();
+    let h: HashMap<String, String> = cd
+        .map(|v| ("content-disposition".to_string(), v.to_string()))
+        .into_iter()
+        .collect();
     file_name(&h, &Url::parse(url).unwrap())
 }
 
 fn dl(headers: &[(&str, &str)]) -> bool {
-    is_download(&headers.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect())
+    is_download(
+        &headers
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+    )
 }
 
 #[test]
 fn names_are_bare() {
-    assert_eq!(name(Some("attachment; filename=\"../../etc/passwd\""), "http://x/a"), "passwd");
-    assert_eq!(name(Some("attachment; filename=\"a\\b\""), "http://x/a"), "b");
-    assert_eq!(name(Some("attachment; filename*=UTF-8''..%2F..%2Fx.txt"), "http://x/a"), "x.txt");
-    assert_eq!(name(Some("attachment; filename=\"..\""), "http://x/a"), "download");
-    assert_eq!(name(Some("attachment; filename=\".\""), "http://x/a"), "download");
+    assert_eq!(
+        name(
+            Some("attachment; filename=\"../../etc/passwd\""),
+            "http://x/a"
+        ),
+        "passwd"
+    );
+    assert_eq!(
+        name(Some("attachment; filename=\"a\\b\""), "http://x/a"),
+        "b"
+    );
+    assert_eq!(
+        name(
+            Some("attachment; filename*=UTF-8''..%2F..%2Fx.txt"),
+            "http://x/a"
+        ),
+        "x.txt"
+    );
+    assert_eq!(
+        name(Some("attachment; filename=\"..\""), "http://x/a"),
+        "download"
+    );
+    assert_eq!(
+        name(Some("attachment; filename=\".\""), "http://x/a"),
+        "download"
+    );
     assert_eq!(name(None, "http://x/dir/%2E%2E"), "download");
-    assert_eq!(name(Some("attachment; filename=\".bashrc\""), "http://x/a"), "bashrc");
-    assert_eq!(name(Some("attachment; filename=\"...\""), "http://x/a"), "download");
+    assert_eq!(
+        name(Some("attachment; filename=\".bashrc\""), "http://x/a"),
+        "bashrc"
+    );
+    assert_eq!(
+        name(Some("attachment; filename=\"...\""), "http://x/a"),
+        "download"
+    );
 }
 
 #[test]
 fn name_sources_in_order() {
     let both = "attachment; filename=\"plain.txt\"; filename*=UTF-8''caf%C3%A9.txt";
     assert_eq!(name(Some(both), "http://x/u.bin"), "café.txt");
-    assert_eq!(name(Some("attachment; filename=a b.txt"), "http://x/u.bin"), "a b.txt");
-    assert_eq!(name(Some("attachment; filename=\"semi;colon.txt\""), "http://x/u.bin"), "semi;colon.txt");
-    assert_eq!(name(Some("attachment"), "http://x/files/my%20file.zip?x=1"), "my file.zip");
+    assert_eq!(
+        name(Some("attachment; filename=a b.txt"), "http://x/u.bin"),
+        "a b.txt"
+    );
+    assert_eq!(
+        name(
+            Some("attachment; filename=\"semi;colon.txt\""),
+            "http://x/u.bin"
+        ),
+        "semi;colon.txt"
+    );
+    assert_eq!(
+        name(Some("attachment"), "http://x/files/my%20file.zip?x=1"),
+        "my file.zip"
+    );
     assert_eq!(name(None, "http://x/files/last.zip/"), "last.zip");
 }
 
 #[test]
 fn empty_names_become_download() {
     assert_eq!(name(None, "http://x/"), "download");
-    assert_eq!(name(Some("attachment; filename=\"\""), "http://x"), "download");
+    assert_eq!(
+        name(Some("attachment; filename=\"\""), "http://x"),
+        "download"
+    );
 }
 
 #[test]
 fn detection_follows_the_response() {
-    assert!(dl(&[("content-disposition", "Attachment; filename=a.txt"), ("content-type", "text/plain")]));
+    assert!(dl(&[
+        ("content-disposition", "Attachment; filename=a.txt"),
+        ("content-type", "text/plain")
+    ]));
     assert!(dl(&[("content-type", "application/zip")]));
     assert!(dl(&[("content-type", "application/octet-stream")]));
     assert!(dl(&[("content-type", "image/png")]));
@@ -54,7 +107,10 @@ fn detection_follows_the_response() {
     assert!(!dl(&[("content-type", "application/ld+json")]));
     assert!(!dl(&[("content-type", "application/xml")]));
     assert!(!dl(&[("content-type", "image/svg+xml")]));
-    assert!(!dl(&[("content-disposition", "inline"), ("content-type", "text/html")]));
+    assert!(!dl(&[
+        ("content-disposition", "inline"),
+        ("content-type", "text/html")
+    ]));
 }
 
 #[test]
@@ -84,10 +140,22 @@ fn untilde_expands_a_leading_tilde_only() {
 #[test]
 fn progress_text() {
     let mb = 1024 * 1024;
-    assert_eq!(progress("foo.zip", mb * 123 / 10, Some(40 * mb)), "downloading foo.zip  12.3 / 40.0 MB  30%  (Esc cancels)");
-    assert_eq!(progress("foo.zip", mb * 123 / 10, None), "downloading foo.zip  12.3 MB  (Esc cancels)");
-    assert_eq!(progress("a", 0, Some(500)), "downloading a  0 / 500 B  0%  (Esc cancels)");
-    assert_eq!(progress("a", 1536, Some(3 * 1024)), "downloading a  1.5 / 3.0 KB  50%  (Esc cancels)");
+    assert_eq!(
+        progress("foo.zip", mb * 123 / 10, Some(40 * mb)),
+        "downloading foo.zip  12.3 / 40.0 MB  30%  (Esc cancels)"
+    );
+    assert_eq!(
+        progress("foo.zip", mb * 123 / 10, None),
+        "downloading foo.zip  12.3 MB  (Esc cancels)"
+    );
+    assert_eq!(
+        progress("a", 0, Some(500)),
+        "downloading a  0 / 500 B  0%  (Esc cancels)"
+    );
+    assert_eq!(
+        progress("a", 1536, Some(3 * 1024)),
+        "downloading a  1.5 / 3.0 KB  50%  (Esc cancels)"
+    );
     assert_eq!(size(0), "0 B");
     assert_eq!(size(1023), "1023 B");
     assert_eq!(size(1024), "1.0 KB");

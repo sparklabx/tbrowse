@@ -20,17 +20,25 @@ fn fold(c: char) -> char {
 pub fn find(lines: &[Line], query: &str) -> Vec<Match> {
     let q: Vec<char> = query.chars().map(fold).collect();
     let mut out = vec![];
-    if q.is_empty() { return out }
+    if q.is_empty() {
+        return out;
+    }
     for (line, l) in lines.iter().enumerate() {
         let chars: Vec<char> = l.text.chars().collect();
         // cell where each char starts, plus the end
         let mut cells = vec![0];
-        for c in &chars { cells.push(cells.last().unwrap() + c.width().unwrap_or(0)) }
+        for c in &chars {
+            cells.push(cells.last().unwrap() + c.width().unwrap_or(0))
+        }
         let folded: Vec<char> = chars.iter().map(|&c| fold(c)).collect();
         let mut i = 0;
         while i + q.len() <= folded.len() {
             if folded[i..i + q.len()] == q[..] {
-                out.push(Match { line, start: cells[i], end: cells[i + q.len()] });
+                out.push(Match {
+                    line,
+                    start: cells[i],
+                    end: cells[i + q.len()],
+                });
                 i += q.len();
             } else {
                 i += 1;

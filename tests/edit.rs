@@ -10,14 +10,25 @@ const CTRL: KeyModifiers = KeyModifiers::CONTROL;
 
 #[test]
 fn ctrl_backspace_removes_one_url_part_at_a_time() {
-    for (code, name) in [(KeyCode::Backspace, "ctrl+backspace"), (KeyCode::Char('h'), "ctrl+h (0x08)")] {
+    for (code, name) in [
+        (KeyCode::Backspace, "ctrl+backspace"),
+        (KeyCode::Char('h'), "ctrl+h (0x08)"),
+    ] {
         let mut e = Edit::new("https://github.com/foo/bar".into());
         let mut seen = vec![];
         for _ in 0..3 {
             press(&mut e, code, CTRL);
             seen.push(e.text.clone());
         }
-        assert_eq!(seen, ["https://github.com/foo/", "https://github.com/foo", "https://github.com/"], "{name}");
+        assert_eq!(
+            seen,
+            [
+                "https://github.com/foo/",
+                "https://github.com/foo",
+                "https://github.com/"
+            ],
+            "{name}"
+        );
     }
 }
 

@@ -27,7 +27,11 @@ pub enum Cmd {
     Search(String),
     Click(NodeId),
     /// Set a field's value like typing it and leaving the field. `submit`: then press Enter in it.
-    Fill { nid: NodeId, value: String, submit: bool },
+    Fill {
+        nid: NodeId,
+        value: String,
+        submit: bool,
+    },
     Back,
     Forward,
     /// Re-render from the current DOM (`r`).
@@ -39,7 +43,10 @@ pub enum Cmd {
     Cancel,
     /// The answer to `Event::SaveAs` or `Event::Exists`: save here (a leading `~` is the home dir),
     /// replacing what's there if `overwrite`.
-    Save { path: String, overwrite: bool },
+    Save {
+        path: String,
+        overwrite: bool,
+    },
     /// Yes to `Event::Resend`: send the cached page's form again.
     Resend,
 }
@@ -51,7 +58,15 @@ pub enum Event {
     /// `links`: absolute URL of each link in `lines` (buttons and summaries have none).
     /// `fields`: what the UI needs to edit each text field and select in `lines`.
     /// `top`: the line to show at the top of the screen; `None` keeps the reader's position.
-    Page { url: String, title: String, lines: Vec<Line>, links: HashMap<NodeId, String>, fields: HashMap<NodeId, Field>, early: bool, top: Option<usize> },
+    Page {
+        url: String,
+        title: String,
+        lines: Vec<Line>,
+        links: HashMap<NodeId, String>,
+        fields: HashMap<NodeId, Field>,
+        early: bool,
+        top: Option<usize>,
+    },
     /// Back/Forward to another `#section` of the same page: only scroll.
     Scroll(usize),
     /// The DOM changed since the last `Page`; `Redraw` shows it.
@@ -78,7 +93,10 @@ pub struct Engine {
 
 /// Obscura main runs V8 on 512 MiB stacks (its own CLI does); the default 2 MiB is too small.
 fn big_stack_thread(f: impl FnOnce() + Send + 'static) {
-    std::thread::Builder::new().stack_size(512 * 1024 * 1024).spawn(f).expect("spawn thread");
+    std::thread::Builder::new()
+        .stack_size(512 * 1024 * 1024)
+        .spawn(f)
+        .expect("spawn thread");
 }
 
 impl Engine {
@@ -88,7 +106,10 @@ impl Engine {
         big_stack_thread(move || {
             // Obscura main's JS bootstrap overflows V8's default ~1 MB limit; the thread stack above allows this.
             obscura_js::set_v8_flags("--stack-size=100000");
-            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio runtime");
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("tokio runtime");
             rt.block_on(run(cmd_rx, tx, width));
         });
         Engine { cmds, events }
@@ -154,7 +175,11 @@ struct State {
 
 async fn run(cmds: UnboundedReceiver<Cmd>, tx: mpsc::Sender<Event>, width: usize) {
     // Obscura waits up to 1 s per phase for images/fonts; text layout doesn't need them
-    for k in ["OBSCURA_RENDER_RESOURCE_WARMUP_MS", "OBSCURA_RENDER_RESOURCE_POST_SCRIPT_WARMUP_MS", "OBSCURA_RENDER_RESOURCE_SETTLE_WARMUP_MS"] {
+    for k in [
+        "OBSCURA_RENDER_RESOURCE_WARMUP_MS",
+        "OBSCURA_RENDER_RESOURCE_POST_SCRIPT_WARMUP_MS",
+        "OBSCURA_RENDER_RESOURCE_SETTLE_WARMUP_MS",
+    ] {
         std::env::set_var(k, "0");
     }
     let mut ctx = BrowserContext::new("tbrowse".into());
@@ -165,19 +190,47 @@ async fn run(cmds: UnboundedReceiver<Cmd>, tx: mpsc::Sender<Event>, width: usize
     // delegated-events also gives events an own getter-only currentTarget, and Obscura's next
     // `event.currentTarget = node` then throws and aborts the click; Chrome lets the page's getter win.
     page.add_preload_script("(()=>{const m=new WeakMap(),dp=Object.defineProperty;dp(Event.prototype,'currentTarget',{configurable:true,get(){return m.get(this)??null},set(v){m.set(this,v)}});Object.defineProperty=function(o,k,d){if(k==='currentTarget'&&o instanceof Event&&d&&d.get&&!d.set)d={...d,set(){}};return dp.call(this,o,k,d)}})()");
-    let batch_px = std::env::var("TBROWSE_BATCH_PX").ok().and_then(|v| v.parse().ok()).unwrap_or(4000.0);
+    let batch_px = std::env::var("TBROWSE_BATCH_PX")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(4000.0);
     page.set_viewport((1280.0, batch_px as f32));
     // Obscura decides nothing: files are told apart here, and the body stays unread for `download`.
     let (taken_tx, taken) = unbounded_channel();
     *page.http_client.document_hook.write().unwrap() = Some(Box::new(move |url, headers, resp| {
-        if !is_download(headers) { return Some(resp) }
-        let _ = taken_tx.send(Taken { name: file_name(headers, url), resp });
+        if !is_download(headers) {
+            return Some(resp);
+        }
+        let _ = taken_tx.send(Taken {
+            name: file_name(headers, url),
+            resp,
+        });
         None
     }));
     let mut s = State {
-        page, cmds, queued: VecDeque::new(), tx, width, url: String::new(), lines: vec![], links: HashMap::new(), fields: HashMap::new(), top: 0,
-        back: vec![], forward: vec![], early_shown: false, generation: 0, snapshot: vec![], updated_sent: false, batch_px, batch_top: 0.0, doc_height: 0.0,
-        taken, downloaded: false, post: None, cached: false,
+        page,
+        cmds,
+        queued: VecDeque::new(),
+        tx,
+        width,
+        url: String::new(),
+        lines: vec![],
+        links: HashMap::new(),
+        fields: HashMap::new(),
+        top: 0,
+        back: vec![],
+        forward: vec![],
+        early_shown: false,
+        generation: 0,
+        snapshot: vec![],
+        updated_sent: false,
+        batch_px,
+        batch_top: 0.0,
+        doc_height: 0.0,
+        taken,
+        downloaded: false,
+        post: None,
+        cached: false,
     };
     let mut idle = false;
     loop {
@@ -203,29 +256,55 @@ async fn run(cmds: UnboundedReceiver<Cmd>, tx: mpsc::Sender<Event>, width: usize
 /// A sheet that misses CSS_MS is skipped: Obscura's client waits 30 s, and one hung sheet would stall the early render.
 /// shortcut: ignores @import and media=, upgrade if early renders show junk those would hide.
 async fn stylesheets(client: &Arc<ObscuraHttpClient>, base: &Url, dom: &DomTree) -> String {
-    let hrefs = dom.query_selector_all("link[rel~=stylesheet]").unwrap_or_default().into_iter()
-        .filter_map(|id| dom.get_node(id)?.get_attribute("href").and_then(|h| base.join(h).ok()));
-    let tasks: Vec<_> = hrefs.map(|u| {
-        let c = client.clone();
-        tokio::spawn(async move { tokio::time::timeout(std::time::Duration::from_millis(CSS_MS), c.fetch(&u)).await })
-    }).collect();
+    let hrefs = dom
+        .query_selector_all("link[rel~=stylesheet]")
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|id| {
+            dom.get_node(id)?
+                .get_attribute("href")
+                .and_then(|h| base.join(h).ok())
+        });
+    let tasks: Vec<_> = hrefs
+        .map(|u| {
+            let c = client.clone();
+            tokio::spawn(async move {
+                tokio::time::timeout(std::time::Duration::from_millis(CSS_MS), c.fetch(&u)).await
+            })
+        })
+        .collect();
     let mut css = String::new();
     for t in tasks {
-        if let Ok(Ok(Ok(r))) = t.await { css += &format!("<style>{}</style>\n", r.text()) }
+        if let Ok(Ok(Ok(r))) = t.await {
+            css += &format!("<style>{}</style>\n", r.text())
+        }
     }
     css
 }
 
 /// The absolute href of each link in `lines`.
 fn link_map(dom: &DomTree, lines: &[Line], base: &Url) -> HashMap<NodeId, String> {
-    lines.iter().flat_map(|l| l.links.iter().flatten()).filter_map(|&id| {
-        Some((id, base.join(dom.get_node(id)?.get_attribute("href")?).ok()?.to_string()))
-    }).collect()
+    lines
+        .iter()
+        .flat_map(|l| l.links.iter().flatten())
+        .filter_map(|&id| {
+            Some((
+                id,
+                base.join(dom.get_node(id)?.get_attribute("href")?)
+                    .ok()?
+                    .to_string(),
+            ))
+        })
+        .collect()
 }
 
 /// The editable fields in `lines`.
 fn field_map(dom: &DomTree, lines: &[Line]) -> HashMap<NodeId, Field> {
-    lines.iter().flat_map(|l| l.links.iter().flatten()).filter_map(|&id| Some((id, field(dom, id)?))).collect()
+    lines
+        .iter()
+        .flat_map(|l| l.links.iter().flatten())
+        .filter_map(|&id| Some((id, field(dom, id)?)))
+        .collect()
 }
 
 /// `s` as a double-quoted JS string literal.
@@ -235,7 +314,9 @@ fn js_string(s: &str) -> String {
         match c {
             '\\' => out.push_str("\\\\"),
             '"' => out.push_str("\\\""),
-            c if c < ' ' || c == '\u{2028}' || c == '\u{2029}' => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c if c < ' ' || c == '\u{2028}' || c == '\u{2029}' => {
+                out.push_str(&format!("\\u{:04x}", c as u32))
+            }
             c => out.push(c),
         }
     }
@@ -245,8 +326,12 @@ fn js_string(s: &str) -> String {
 /// The line where `url`'s `#fragment` starts, or 0 (no fragment, or no such anchor).
 /// shortcut: the fragment isn't percent-decoded, so non-ASCII ids don't match; upgrade if one matters.
 fn anchor_line(lines: &[Line], url: &str) -> usize {
-    let fragment = Url::parse(url).ok().and_then(|u| u.fragment().map(str::to_string));
-    fragment.and_then(|f| lines.iter().position(|l| l.anchors.contains(&f))).unwrap_or(0)
+    let fragment = Url::parse(url)
+        .ok()
+        .and_then(|u| u.fragment().map(str::to_string));
+    fragment
+        .and_then(|f| lines.iter().position(|l| l.anchors.contains(&f)))
+        .unwrap_or(0)
 }
 
 /// Pages with no URL yet are not history.
@@ -257,7 +342,9 @@ fn keep(e: &Entry) -> bool {
 /// Only the newest CACHED_PAGES entries keep their lines.
 fn trim(stack: &mut [Entry]) {
     let n = stack.len();
-    for e in stack.iter_mut().take(n.saturating_sub(CACHED_PAGES)) { e.shown = None }
+    for e in stack.iter_mut().take(n.saturating_sub(CACHED_PAGES)) {
+        e.shown = None
+    }
 }
 
 /// Same document: URLs that differ only in `#fragment`.
@@ -268,23 +355,46 @@ fn same_page(a: &str, b: &str) -> bool {
 /// Lay out HTML (stylesheets inlined) without running page scripts, on its own thread: V8 requires
 /// isolates on one thread to drop in reverse creation order, and the main Page swaps its isolate mid-load.
 /// Returns the title, lines, the resolved href of each link in them and their fields.
-fn early_render(url: Url, html: String, width: usize, batch_px: f64) -> tokio::sync::oneshot::Receiver<(String, Vec<Line>, HashMap<NodeId, String>, HashMap<NodeId, Field>)> {
+fn early_render(
+    url: Url,
+    html: String,
+    width: usize,
+    batch_px: f64,
+) -> tokio::sync::oneshot::Receiver<(
+    String,
+    Vec<Line>,
+    HashMap<NodeId, String>,
+    HashMap<NodeId, Field>,
+)> {
     let (tx, rx) = tokio::sync::oneshot::channel();
     big_stack_thread(move || {
-        let mut p = Page::new("tbrowse-early".into(), Arc::new(BrowserContext::new("tbrowse-early".into())));
+        let mut p = Page::new(
+            "tbrowse-early".into(),
+            Arc::new(BrowserContext::new("tbrowse-early".into())),
+        );
         p.set_viewport((1280.0, batch_px as f32));
         p.url = Some(url.clone());
         p.dom = Some(parse_html(&html));
         p.resume_js(); // starts V8 on the DOM; page scripts don't run
-        let styles = p.js.as_ref().map(|js| js.accessibility_styles()).unwrap_or_default();
+        let styles =
+            p.js.as_ref()
+                .map(|js| js.accessibility_styles())
+                .unwrap_or_default();
         let r = p.with_dom(|d| {
-            let title = d.query_selector("title").ok().flatten().map(|t| d.text_content(t)).unwrap_or_default();
+            let title = d
+                .query_selector("title")
+                .ok()
+                .flatten()
+                .map(|t| d.text_content(t))
+                .unwrap_or_default();
             let lines = layout(d, &styles, width);
             let hrefs = link_map(d, &lines, &url);
             let fields = field_map(d, &lines);
             (title.trim().to_string(), lines, hrefs, fields)
         });
-        if let Some(r) = r { let _ = tx.send(r); }
+        if let Some(r) = r {
+            let _ = tx.send(r);
+        }
     });
     rx
 }
@@ -293,7 +403,11 @@ fn early_render(url: Url, html: String, width: usize, batch_px: f64) -> tokio::s
 /// browser; a Click or Fill is dropped (the UI opens links itself while loading, and the page's node ids
 /// are about to change); other commands wait in `queued`.
 /// shortcut: a cancelled load leaves whatever DOM Obscura had so far, upgrade if that shows broken pages.
-async fn cancellable<T>(cmds: &mut UnboundedReceiver<Cmd>, queued: &mut VecDeque<Cmd>, f: impl Future<Output = T>) -> Option<T> {
+async fn cancellable<T>(
+    cmds: &mut UnboundedReceiver<Cmd>,
+    queued: &mut VecDeque<Cmd>,
+    f: impl Future<Output = T>,
+) -> Option<T> {
     tokio::pin!(f);
     loop {
         tokio::select! {
@@ -316,7 +430,9 @@ async fn cancellable<T>(cmds: &mut UnboundedReceiver<Cmd>, queued: &mut VecDeque
 async fn settle(page: &mut Page) {
     struct Done(Arc<Mutex<bool>>);
     impl Drop for Done {
-        fn drop(&mut self) { *self.0.lock().unwrap() = true }
+        fn drop(&mut self) {
+            *self.0.lock().unwrap() = true
+        }
     }
     let done = Done(Arc::new(Mutex::new(false)));
     if let Some(isolate) = page.isolate_handle() {
@@ -325,7 +441,9 @@ async fn settle(page: &mut Page) {
             std::thread::sleep(std::time::Duration::from_millis(SETTLE_MS));
             // under the lock, so it can't fire after settle returned and other JS started
             let done = done.lock().unwrap();
-            if !*done { isolate.terminate_execution(); }
+            if !*done {
+                isolate.terminate_execution();
+            }
         });
     }
     page.settle(SETTLE_MS).await;
@@ -336,8 +454,12 @@ impl State {
         match cmd {
             Cmd::Open(url) => self.navigate(url, None).await,
             Cmd::Search(q) => {
-                let body = url::form_urlencoded::Serializer::new(String::new()).append_pair("q", &q).finish();
-                if !self.warm(DDG).await { return }
+                let body = url::form_urlencoded::Serializer::new(String::new())
+                    .append_pair("q", &q)
+                    .finish();
+                if !self.warm(DDG).await {
+                    return;
+                }
                 self.navigate(DDG.into(), Some(("POST".into(), body))).await
             }
             Cmd::Click(_) | Cmd::Fill { .. } if self.cached => {}
@@ -356,16 +478,22 @@ impl State {
             Cmd::Resize(w) => {
                 self.width = w;
                 // shortcut: a cached copy isn't re-laid-out, upgrade if narrow windows matter there
-                if !self.cached { self.render(Top::Keep) }
+                if !self.cached {
+                    self.render(Top::Keep)
+                }
             }
             Cmd::Scroll(top) => {
                 self.top = top;
-                if !self.cached { self.scroll(top) }
+                if !self.cached {
+                    self.scroll(top)
+                }
             }
             Cmd::Resend if self.cached => {
                 let (url, post) = (self.url.clone(), self.post.clone());
                 if self.warm(&url).await && self.load(&url, false, post).await {
-                    if !self.nav_queued() { self.render(Top::Keep) }
+                    if !self.nav_queued() {
+                        self.render(Top::Keep)
+                    }
                 } else if !self.downloaded && !self.nav_queued() {
                     self.send_page(Some(self.top)) // failed or cancelled: still the cached copy
                 }
@@ -378,23 +506,37 @@ impl State {
     /// Only GETs get an early render, since its extra request is a GET.
     async fn navigate(&mut self, url: String, from_doc: Option<(String, String)>) {
         let prev = self.here();
-        let get = from_doc.as_ref().map_or(true, |(m, _)| m.eq_ignore_ascii_case("GET"));
+        let get = from_doc
+            .as_ref()
+            .map_or(true, |(m, _)| m.eq_ignore_ascii_case("GET"));
         let ok = self.load(&url, get, from_doc.clone()).await;
         if ok {
             self.remember(prev);
             self.forward.clear();
             self.post = from_doc.filter(|_| !get);
         }
-        if self.nav_queued() || self.downloaded { return } // cancelled for another page: don't show this one's debris
-        self.render(if ok && !self.early_shown { Top::Fragment(url) } else { Top::Keep });
+        if self.nav_queued() || self.downloaded {
+            return;
+        } // cancelled for another page: don't show this one's debris
+        self.render(if ok && !self.early_shown {
+            Top::Fragment(url)
+        } else {
+            Top::Keep
+        });
     }
 
     /// Back (`back`) or Forward to `to`; the page we leave goes on the opposite stack.
     async fn travel(&mut self, to: Entry, back: bool) {
         let here = self.here();
         let target = to.clone();
-        let other = if back { &mut self.forward } else { &mut self.back };
-        if keep(&here) { other.push(here.clone()) }
+        let other = if back {
+            &mut self.forward
+        } else {
+            &mut self.back
+        };
+        if keep(&here) {
+            other.push(here.clone())
+        }
         trim(&mut self.back);
         trim(&mut self.forward);
         self.top = to.top;
@@ -411,7 +553,9 @@ impl State {
             // links and fields point into the DOM of the page we left
             self.links.clear();
             self.fields.clear();
-            for l in &mut self.lines { l.links.fill(None) }
+            for l in &mut self.lines {
+                l.links.fill(None)
+            }
             (self.post, self.cached) = (to.post, true);
             self.send_page(Some(to.top));
             self.send(Event::Resend);
@@ -425,26 +569,50 @@ impl State {
         let ok = self.load(&to.url, false, None).await;
         if self.downloaded {
             // the entry now serves a file: like Chrome, stay on the page we left with history as it was
-            if keep(&here) { (if back { &mut self.forward } else { &mut self.back }).pop(); }
-            (if back { &mut self.back } else { &mut self.forward }).push(target);
+            if keep(&here) {
+                (if back {
+                    &mut self.forward
+                } else {
+                    &mut self.back
+                })
+                .pop();
+            }
+            (if back {
+                &mut self.back
+            } else {
+                &mut self.forward
+            })
+            .push(target);
             (self.url, self.top, self.post) = (here.url, here.top, was);
             (self.lines, self.links, self.fields) = here.shown.unwrap_or_default();
-            if !self.nav_queued() { self.send_page(Some(self.top)) }
+            if !self.nav_queued() {
+                self.send_page(Some(self.top))
+            }
             return;
         }
-        if self.nav_queued() { return }
-        self.render(if ok && !cached { Top::At(to.top) } else { Top::Keep });
+        if self.nav_queued() {
+            return;
+        }
+        self.render(if ok && !cached {
+            Top::At(to.top)
+        } else {
+            Top::Keep
+        });
     }
 
     /// A POST to DuckDuckGo from another site's page gets its empty form; one after a load of the form page
     /// doesn't, so load that first (no history entry). False if that load failed or was cancelled.
     async fn warm(&mut self, post_to: &str) -> bool {
         let ddg = |u: Option<&Url>| u.and_then(|u| u.host_str()) == Some("html.duckduckgo.com");
-        !ddg(Url::parse(post_to).ok().as_ref()) || ddg(self.page.url.as_ref()) || self.load(DDG, false, None).await
+        !ddg(Url::parse(post_to).ok().as_ref())
+            || ddg(self.page.url.as_ref())
+            || self.load(DDG, false, None).await
     }
 
     fn nav_queued(&self) -> bool {
-        self.queued.iter().any(|c| matches!(c, Cmd::Open(_) | Cmd::Search(_) | Cmd::Back | Cmd::Forward))
+        self.queued
+            .iter()
+            .any(|c| matches!(c, Cmd::Open(_) | Cmd::Search(_) | Cmd::Back | Cmd::Forward))
     }
 
     /// False if the load failed or was cancelled.
@@ -457,7 +625,13 @@ impl State {
         while self.taken.try_recv().is_ok() {} // a previous download's second request
         let start = tokio::time::Instant::now();
         let mut shown = false;
-        let (page, tx, width, batch_px, taken) = (&mut self.page, &self.tx, self.width, self.batch_px, &mut self.taken);
+        let (page, tx, width, batch_px, taken) = (
+            &mut self.page,
+            &self.tx,
+            self.width,
+            self.batch_px,
+            &mut self.taken,
+        );
         // the same client as the navigation, so cookies match; documents aren't cached, so this is a second GET
         // shortcut: a one-time link (login, email confirm) gets used up by this second GET, upgrade if that bites
         // (real fix: an Obscura hook handing over the navigation's own HTML)
@@ -526,18 +700,27 @@ impl State {
         let home = home.as_deref();
         let cwd = std::env::current_dir().unwrap_or_default();
         self.send(Event::SaveAs(download::tilde(&cwd.join(&file.name), home)));
-        let Some((to, mut overwrite)) = self.ask_save().await else { return self.send_page(None) };
+        let Some((to, mut overwrite)) = self.ask_save().await else {
+            return self.send_page(None);
+        };
         let mut path = download::untilde(&to, home);
         while path.exists() && !overwrite {
             self.send(Event::Exists(download::tilde(&path, home)));
-            let Some((to, o)) = self.ask_save().await else { return self.send_page(None) };
+            let Some((to, o)) = self.ask_save().await else {
+                return self.send_page(None);
+            };
             (path, overwrite) = (download::untilde(&to, home), o);
         }
         let name = download::tilde(&path, home);
         let tx = &self.tx;
-        let r = cancellable(&mut self.cmds, &mut self.queued, download::save(file.resp, &path, |done, total| {
-            let _ = tx.send(Event::Downloading(download::progress(&name, done, total)));
-        })).await;
+        let r = cancellable(
+            &mut self.cmds,
+            &mut self.queued,
+            download::save(file.resp, &path, |done, total| {
+                let _ = tx.send(Event::Downloading(download::progress(&name, done, total)));
+            }),
+        )
+        .await;
         self.send_page(None); // ends the UI's loading state; the status below replaces its page title
         match r {
             Some(Ok(n)) => self.send(Event::Saved(download::saved(&name, n))),
@@ -600,9 +783,11 @@ return 1}})()"#,
     /// What a click or fill leaves to do: the navigation it queued, or settle and show the DOM.
     async fn after_script(&mut self) {
         self.batch_top = f64::NAN; // scrollIntoView moved the window, so the next scroll must move it back
-        // a link or form that queued a navigation loads like Open; the same-tab rule makes target=_blank no different
+                                   // a link or form that queued a navigation loads like Open; the same-tab rule makes target=_blank no different
         if let Some((url, method, body)) = self.page.take_pending_navigation() {
-            if self.page.reject_page_initiated_file_navigation(&url) { return self.render(Top::Keep) }
+            if self.page.reject_page_initiated_file_navigation(&url) {
+                return self.render(Top::Keep);
+            }
             return self.navigate(url, Some((method, body))).await;
         }
         // no navigation: a `#section` link or history.pushState moves the URL within the document
@@ -612,7 +797,8 @@ return 1}})()"#,
             let outcome = page.process_pending_navigation_outcome().await;
             settle(page).await;
             outcome
-        }).await;
+        })
+        .await;
         self.page.cancel_v8_termination();
         let moved = match r {
             Some(Ok(outcome)) => outcome != PendingNavigationOutcome::None,
@@ -626,19 +812,33 @@ return 1}})()"#,
             self.remember(prev);
             self.forward.clear();
         }
-        if self.nav_queued() { return }
-        self.render(if moved { Top::Fragment(self.page.url_string()) } else { Top::Keep });
+        if self.nav_queued() {
+            return;
+        }
+        self.render(if moved {
+            Top::Fragment(self.page.url_string())
+        } else {
+            Top::Keep
+        });
     }
 
     /// The page on screen, as a history entry.
     fn here(&self) -> Entry {
-        let shown = (!self.lines.is_empty()).then(|| (self.lines.clone(), self.links.clone(), self.fields.clone()));
-        Entry { url: self.url.clone(), post: self.post.clone(), shown, top: self.top }
+        let shown = (!self.lines.is_empty())
+            .then(|| (self.lines.clone(), self.links.clone(), self.fields.clone()));
+        Entry {
+            url: self.url.clone(),
+            post: self.post.clone(),
+            shown,
+            top: self.top,
+        }
     }
 
     /// Push the page we just left onto the back stack.
     fn remember(&mut self, prev: Entry) {
-        if keep(&prev) { self.back.push(prev) }
+        if keep(&prev) {
+            self.back.push(prev)
+        }
         trim(&mut self.back);
     }
 
@@ -646,16 +846,24 @@ return 1}})()"#,
     /// shortcut: line → page y is proportional (our layout ignores CSS sizes), upgrade to per-element
     /// positions if lazy content near the screen fails to load.
     fn scroll(&mut self, top: usize) {
-        if self.lines.is_empty() { return }
+        if self.lines.is_empty() {
+            return;
+        }
         let y = top as f64 * self.doc_height / self.lines.len() as f64;
         let batch = (y / self.batch_px).floor() * self.batch_px;
-        if batch == self.batch_top { return }
+        if batch == self.batch_top {
+            return;
+        }
         self.batch_top = batch;
-        self.page.evaluate(&format!("(()=>{{scrollTo(0,{batch});return 1}})()"));
+        self.page
+            .evaluate(&format!("(()=>{{scrollTo(0,{batch});return 1}})()"));
     }
 
     fn generation(&self) -> u64 {
-        self.page.js.as_ref().map_or(0, |js| js.activity_generation())
+        self.page
+            .js
+            .as_ref()
+            .map_or(0, |js| js.activity_generation())
     }
 
     /// Obscura's activity counter also moves on scroll, image loads and hover, so confirm
@@ -664,7 +872,9 @@ return 1}})()"#,
     fn check_updated(&mut self) {
         let generation = self.generation();
         // a cached copy's loaded DOM is another page: its changes aren't this one's (and would hide the resend prompt)
-        if self.cached || self.updated_sent || generation == self.generation { return }
+        if self.cached || self.updated_sent || generation == self.generation {
+            return;
+        }
         self.generation = generation;
         if self.unstyled() != self.snapshot {
             self.updated_sent = true;
@@ -674,8 +884,13 @@ return 1}})()"#,
 
     /// Anchors are dropped: scripts set ids after load (React, GitHub), which the reader can't see.
     fn unstyled(&self) -> Vec<Line> {
-        let mut lines = self.page.with_dom(|d| layout(d, &Default::default(), self.width)).unwrap_or_default();
-        for l in &mut lines { l.anchors.clear() }
+        let mut lines = self
+            .page
+            .with_dom(|d| layout(d, &Default::default(), self.width))
+            .unwrap_or_default();
+        for l in &mut lines {
+            l.anchors.clear()
+        }
         lines
     }
 
@@ -686,8 +901,15 @@ return 1}})()"#,
     }
 
     fn layout(&mut self) -> Vec<Line> {
-        let styles = self.page.js.as_ref().map(|js| js.accessibility_styles()).unwrap_or_default();
-        self.page.with_dom(|d| layout(d, &styles, self.width)).unwrap_or_default()
+        let styles = self
+            .page
+            .js
+            .as_ref()
+            .map(|js| js.accessibility_styles())
+            .unwrap_or_default();
+        self.page
+            .with_dom(|d| layout(d, &styles, self.width))
+            .unwrap_or_default()
     }
 
     fn render(&mut self, top: Top) {
@@ -695,24 +917,40 @@ return 1}})()"#,
         self.lines = self.layout();
         self.url = self.page.url_string();
         let base = self.page.url.clone();
-        self.links = base.and_then(|u| self.page.with_dom(|d| link_map(d, &self.lines, &u))).unwrap_or_default();
-        self.fields = self.page.with_dom(|d| field_map(d, &self.lines)).unwrap_or_default();
+        self.links = base
+            .and_then(|u| self.page.with_dom(|d| link_map(d, &self.lines, &u)))
+            .unwrap_or_default();
+        self.fields = self
+            .page
+            .with_dom(|d| field_map(d, &self.lines))
+            .unwrap_or_default();
         // after the hidden check, so this reuses its layout
-        self.doc_height = self.page.evaluate("document.documentElement.scrollHeight").as_f64().unwrap_or(0.0);
+        self.doc_height = self
+            .page
+            .evaluate("document.documentElement.scrollHeight")
+            .as_f64()
+            .unwrap_or(0.0);
         self.mark_seen();
         let top = match top {
             Top::Keep => None,
             Top::At(t) => Some(t),
             Top::Fragment(url) => Some(anchor_line(&self.lines, &url)),
         };
-        if let Some(t) = top { self.top = t }
+        if let Some(t) = top {
+            self.top = t
+        }
         self.send_page(top);
     }
 
     fn send_page(&self, top: Option<usize>) {
         self.send(Event::Page {
-            url: self.url.clone(), title: self.page.title.clone(), lines: self.lines.clone(), links: self.links.clone(),
-            fields: self.fields.clone(), early: false, top,
+            url: self.url.clone(),
+            title: self.page.title.clone(),
+            lines: self.lines.clone(),
+            links: self.links.clone(),
+            fields: self.fields.clone(),
+            early: false,
+            top,
         });
     }
 
