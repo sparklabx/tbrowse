@@ -251,6 +251,8 @@ macOS, MSVC on Windows) and plain `cargo build`. Nothing below is needed.
 debug build of `obscura-cli`, release/LTO builds (~4 min cold, ~45 s
 incremental), and `cargo install cargo-nextest` + `cargo nextest run`.
 
+Release binary size, what it's made of and the trims tried: `docs/binary-size.md`.
+
 ## Patched Obscura
 
 tbrowse depends on our fork `sparklabx/obscura` (public), pinned by tag in
