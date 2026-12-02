@@ -20,3 +20,4 @@ url = "2"  # already in Obscura's tree; its http_client takes url::Url
 [profile.release]
 strip = true
 lto = true
+codegen-units = 1
