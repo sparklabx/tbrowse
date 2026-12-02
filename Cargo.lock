@@ -472,7 +472,7 @@ dependencies = [
 [[package]]
 name = "cosmic-text"
 version = "0.14.2"
-source = "git+https://github.com/sparklabx/obscura?tag=tbrowse-2026-11-30-2#479b6ab4f841e0a34d947930cf226db583e805a7"
+source = "git+https://github.com/sparklabx/obscura?tag=tbrowse-2026-12-02#281e55beacd96491d6666d3d1b18ad3c04092118"
 dependencies = [
  "bitflags",
  "fontdb 0.16.2",
@@ -1773,7 +1773,7 @@ dependencies = [
 [[package]]
 name = "obscura-browser"
 version = "0.1.0"
-source = "git+https://github.com/sparklabx/obscura?tag=tbrowse-2026-11-30-2#479b6ab4f841e0a34d947930cf226db583e805a7"
+source = "git+https://github.com/sparklabx/obscura?tag=tbrowse-2026-12-02#281e55beacd96491d6666d3d1b18ad3c04092118"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1793,7 +1793,7 @@ dependencies = [
 [[package]]
 name = "obscura-dom"
 version = "0.1.0"
-source = "git+https://github.com/sparklabx/obscura?tag=tbrowse-2026-11-30-2#479b6ab4f841e0a34d947930cf226db583e805a7"
+source = "git+https://github.com/sparklabx/obscura?tag=tbrowse-2026-12-02#281e55beacd96491d6666d3d1b18ad3c04092118"
 dependencies = [
  "cssparser",
  "html5ever",
@@ -1808,7 +1808,7 @@ dependencies = [
 [[package]]
 name = "obscura-js"
 version = "0.1.0"
-source = "git+https://github.com/sparklabx/obscura?tag=tbrowse-2026-11-30-2#479b6ab4f841e0a34d947930cf226db583e805a7"
+source = "git+https://github.com/sparklabx/obscura?tag=tbrowse-2026-12-02#281e55beacd96491d6666d3d1b18ad3c04092118"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -1843,7 +1843,7 @@ dependencies = [
 [[package]]
 name = "obscura-net"
 version = "0.1.0"
-source = "git+https://github.com/sparklabx/obscura?tag=tbrowse-2026-11-30-2#479b6ab4f841e0a34d947930cf226db583e805a7"
+source = "git+https://github.com/sparklabx/obscura?tag=tbrowse-2026-12-02#281e55beacd96491d6666d3d1b18ad3c04092118"
 dependencies = [
  "async-trait",
  "compression-codecs",
@@ -1863,7 +1863,7 @@ dependencies = [
 [[package]]
 name = "obscura-render"
 version = "0.1.0"
-source = "git+https://github.com/sparklabx/obscura?tag=tbrowse-2026-11-30-2#479b6ab4f841e0a34d947930cf226db583e805a7"
+source = "git+https://github.com/sparklabx/obscura?tag=tbrowse-2026-12-02#281e55beacd96491d6666d3d1b18ad3c04092118"
 dependencies = [
  "ab_glyph",
  "base64 0.22.1",
@@ -1885,7 +1885,7 @@ dependencies = [
 [[package]]
 name = "obscura-ssrf"
 version = "0.1.0"
-source = "git+https://github.com/sparklabx/obscura?tag=tbrowse-2026-11-30-2#479b6ab4f841e0a34d947930cf226db583e805a7"
+source = "git+https://github.com/sparklabx/obscura?tag=tbrowse-2026-12-02#281e55beacd96491d6666d3d1b18ad3c04092118"
 
 [[package]]
 name = "once_cell"
@@ -3031,7 +3031,7 @@ dependencies = [
 [[package]]
 name = "taffy"
 version = "0.12.1"
-source = "git+https://github.com/sparklabx/obscura?tag=tbrowse-2026-11-30-2#479b6ab4f841e0a34d947930cf226db583e805a7"
+source = "git+https://github.com/sparklabx/obscura?tag=tbrowse-2026-12-02#281e55beacd96491d6666d3d1b18ad3c04092118"
 dependencies = [
  "arrayvec",
  "grid",

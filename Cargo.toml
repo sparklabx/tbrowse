@@ -8,10 +8,10 @@ repository = "https://github.com/sparklabx/tbrowse"
 
 [dependencies]
 # Our Obscura fork; see "Patched Obscura" in docs/design.md.
-obscura-browser = { git = "https://github.com/sparklabx/obscura", tag = "tbrowse-2026-11-30-2", features = ["render"] }
-obscura-dom = { git = "https://github.com/sparklabx/obscura", tag = "tbrowse-2026-11-30-2" }
-obscura-js = { git = "https://github.com/sparklabx/obscura", tag = "tbrowse-2026-11-30-2" }
-obscura-net = { git = "https://github.com/sparklabx/obscura", tag = "tbrowse-2026-11-30-2" }
+obscura-browser = { git = "https://github.com/sparklabx/obscura", tag = "tbrowse-2026-12-02", features = ["render", "no-emoji-font"] }
+obscura-dom = { git = "https://github.com/sparklabx/obscura", tag = "tbrowse-2026-12-02" }
+obscura-js = { git = "https://github.com/sparklabx/obscura", tag = "tbrowse-2026-12-02" }
+obscura-net = { git = "https://github.com/sparklabx/obscura", tag = "tbrowse-2026-12-02" }
 tokio = { version = "1", features = ["rt", "time", "sync", "macros"] }
 crossterm = { version = "0.29", features = ["osc52"] }  # osc52: copy to clipboard; base64 already in the tree
 unicode-width = "0.2"  # wide (CJK/emoji) glyphs take 2 cells

@@ -270,6 +270,8 @@ Patches (upstream status):
   downloads. tbrowse-specific, not for upstream.
 - obscura-net's HTTP client uses connect and read timeouts instead of a 30 s
   total deadline, which cut off long downloads. Generic; could go upstream.
+- `no-emoji-font` feature on obscura-render/js/browser leaves the color emoji
+  font out (~10 MiB). tbrowse-specific, not for upstream.
 
 Obscura main also needs V8 on a big thread stack and `--stack-size` (see
 `big_stack_thread` in `src/engine.rs`).
